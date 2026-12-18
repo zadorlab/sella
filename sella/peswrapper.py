@@ -3063,6 +3063,19 @@ class CellInternalPES(_CellPESMixin, InternalPES):
         """ODE-based stepper for internal coords only (cell already updated)."""
         x0 = self.int.calc()
         dx = self.wrap_dx(q_target - x0, origin=x0)
+        if not np.any(dx):
+            # For a pure cell displacement the geodesic has zero velocity,
+            # so the Cartesian gradient stays constant. Map it back through
+            # the current Jacobian and let the caller project constraints.
+            self.bad_int = self.int.check_for_bad_internals()
+            g = self.curr.get('g')
+            if g is None:
+                g_final = np.zeros_like(dx)
+            else:
+                g_cart = self._get_Binv() @ g[:self.n_internal]
+                g_final = self.int.jacobian() @ g_cart
+            return dx, dx.copy(), g_final
+
         t0 = 0.
         Binv = self._get_Binv()
         self._ode_Binv = Binv
