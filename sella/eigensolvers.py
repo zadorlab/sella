@@ -54,6 +54,21 @@ def _orthogonal_dense_probe(V):
     return None
 
 
+def _expand_past_stable_mode(V, residual):
+    """Continue along the residual, or leave an invariant subspace."""
+    t = modified_gram_schmidt(residual[:, None], V)
+    if t.shape[1]:
+        return t
+
+    probe = _orthogonal_dense_probe(V)
+    if probe is None:
+        # Both dense probes are already in the subspace. Choose the
+        # coordinate axis with the largest component outside it.
+        probe = np.zeros(V.shape[0])
+        probe[np.argmin(np.sum(V**2, axis=1))] = 1.
+    return modified_gram_schmidt(probe[:, None], V)
+
+
 def _mark_secant_rank_cleanup(operator, seen=None):
     """Mark numerical Hessians reached through lightweight wrappers."""
     if seen is None:
@@ -93,7 +108,7 @@ def _generalized_to_standard(operator, chol):
 
 
 def rayleigh_ritz(A, gamma, P, B=None, v0=None, vref=None, vreftol=0.99,
-                  method='jd0', maxiter=None):
+                  method='jd0', maxiter=None, seek_negative=False):
     """Iterative (generalized) eigensolver for the lowest eigenpairs of ``A``.
 
     A Davidson / Jacobi-Davidson scheme: build an orthonormal subspace ``V``
@@ -104,6 +119,8 @@ def rayleigh_ritz(A, gamma, P, B=None, v0=None, vref=None, vreftol=0.99,
     below ``gamma * |theta|`` or the subspace reaches ``min(n, maxiter)``. Falls
     back to ``exact`` when ``gamma <= 0``. Returns ``(lams, V, AV)``.
     ``vref``/``vreftol`` are an early-exit hook against a reference eigenvector.
+    With ``seek_negative``, a converged nonnegative Ritz pair does not end
+    the search while there are still unexplored directions in the budget.
     """
     n, _ = A.shape
 
@@ -125,7 +142,7 @@ def rayleigh_ritz(A, gamma, P, B=None, v0=None, vref=None, vreftol=0.99,
         lams, vecs_standard, Avecs_standard = rayleigh_ritz(
             A_standard, gamma, P_standard, v0=v0_standard,
             vref=vref_standard, vreftol=vreftol, method=method,
-            maxiter=maxiter,
+            maxiter=maxiter, seek_negative=seek_negative,
         )
         vecs = solve_triangular(
             chol.T, vecs_standard, lower=False
@@ -162,7 +179,7 @@ def rayleigh_ritz(A, gamma, P, B=None, v0=None, vref=None, vreftol=0.99,
         Rnorm = np.linalg.norm(R, axis=0)
 
         # a hack for the optbench.org eigensolver convergence test
-        if vref is not None:
+        if vref is not None and (not seek_negative or lams[0] < 0):
             x0 = V @ vecs[:, 0]
             if np.abs(x0 @ vref) > vreftol:
                 return lams, V, AV
@@ -178,6 +195,16 @@ def rayleigh_ritz(A, gamma, P, B=None, v0=None, vref=None, vreftol=0.99,
                 thetai = lams[seeking]
                 break
         else:
+            if seek_negative and lams[0] >= 0:
+                # A small residual can identify a stable mode while the
+                # unstable mode is still outside the sampled subspace.
+                t = _expand_past_stable_mode(V, R[:, 0])
+                if not t.shape[1]:
+                    return lams, V, AV
+                V = np.hstack([V, t])
+                AV = np.hstack([AV, A.dot(t)])
+                escape_used = True
+                continue
             if not escape_used and V.shape[1] < min(n, maxiter):
                 probe = _orthogonal_dense_probe(V)
                 if probe is not None:

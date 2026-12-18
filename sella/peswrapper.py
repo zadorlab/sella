@@ -866,7 +866,8 @@ class PES:
         self._update(False)
         return self.curr['Ucons']
 
-    def diag(self, gamma=0.1, threepoint=False, maxiter=None, progress=None):
+    def diag(self, gamma=0.1, threepoint=False, maxiter=None, progress=None,
+             require_negative=False):
         if self.curr['f'] is None:
             self._update(feval=True)
 
@@ -875,6 +876,10 @@ class PES:
 
         # If there are no free DOF, there's nothing to diagonalize
         if nfree == 0:
+            if require_negative:
+                raise RuntimeError(
+                    "No free coordinates to find a negative mode."
+                )
             return
 
         P = self.get_HL_projected(Ufree)
@@ -909,9 +914,16 @@ class PES:
         )
         Hc = self.get_Hc()
         try:
-            rayleigh_ritz(Hproj - Ufree.T @ Hc @ Ufree, gamma, P, v0=v0,
-                          method=self.eigensolver,
-                          maxiter=maxiter)
+            lams, _, _ = rayleigh_ritz(
+                Hproj - Ufree.T @ Hc @ Ufree, gamma, P, v0=v0,
+                method=self.eigensolver, maxiter=maxiter,
+                seek_negative=require_negative,
+            )
+            if require_negative and lams[0] >= 0:
+                raise RuntimeError(
+                    "No negative Hessian mode found in the free coordinates. "
+                    "Check the starting saddle or increase maxiter if set."
+                )
         except Exception:
             if progress is not None:
                 progress('failed', Hproj.evaluations)
