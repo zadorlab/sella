@@ -1016,13 +1016,18 @@ class TestRefineInitialHessian:
         # Note: it might still be close to diagonal for simple systems
         assert H_cell.shape == (pes_refined.n_cell_dof, pes_refined.n_cell_dof)
 
-    @pytest.mark.parametrize("level", [2, 3])
-    def test_saved_fragment_hessian_includes_refinements(self, level, tmp_path):
+    @staticmethod
+    def _water_dimer():
         atoms = molecule("H2O") + molecule("H2O")
         atoms.positions[3:] += [2.6, 0.2, 0]
         atoms.center(vacuum=3)
         atoms.pbc = True
         atoms.calc = LennardJones()
+        return atoms
+
+    @pytest.mark.parametrize("level", [2, 3])
+    def test_saved_fragment_hessian_includes_refinements(self, level, tmp_path):
+        atoms = self._water_dimer()
         path = tmp_path / "hessian.npy"
         opt = Sella(
             atoms, order=0, internal=True, optimize_cell=True,
@@ -1030,6 +1035,8 @@ class TestRefineInitialHessian:
             save_hessian=path, logfile=None,
         )
         assert len(opt.pes._get_tric_indices()) == 12
+        n_probes = 12 if level == 2 else opt.pes.n_internal
+        assert opt.pes.neval == 2 * (opt.pes.n_cell_dof + n_probes)
         initial = opt.pes.H.asarray().copy()
         np.testing.assert_array_equal(np.load(path), initial)
 
@@ -1039,6 +1046,23 @@ class TestRefineInitialHessian:
         assert opt.pes.initial_hessian_refinement_level == 0
         assert opt.pes.neval == 0
         np.testing.assert_array_equal(np.load(path), initial)
+
+    def test_full_internal_refinement_reuses_fragment_probes(self):
+        atoms = self._water_dimer()
+        pes = CellInternalPES(
+            atoms, Internals(atoms, allow_fragments=True),
+            refine_initial_hessian=2,
+        )
+        tric = pes._get_tric_indices()
+        n = pes.n_internal
+        coupling = pes.H.asarray()[n:, tric].copy()
+        assert np.linalg.norm(coupling) > 0
+        assert pes.neval == 2 * (pes.n_cell_dof + len(tric))
+        before = pes.neval
+        pes.refine_hessian(3)
+        assert pes.neval - before == 2 * pes.dim
+        assert_allclose(pes.H.asarray()[n:, tric], coupling, atol=1e-10)
+        assert_allclose(pes.H.asarray()[tric, n:], coupling.T, atol=1e-10)
 
     def test_refine_hessian_vs_default_different(self):
         """Test that refined Hessian differs from default."""

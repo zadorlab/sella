@@ -1339,7 +1339,7 @@ class InternalPES(PES):
         """Compute the complete internal-coordinate Hessian by FD."""
         indices = list(range(self.n_internal))
         return self._fd_hessian_columns(
-            delta, indices, self.n_internal, "internal"
+            delta, indices, self.dim, "internal"
         )
 
     # =========================================================================
@@ -2747,14 +2747,20 @@ class CellInternalPES(_CellPESMixin, InternalPES):
         super()._refine_hessian_blocks(H, refine_level, delta)
         if refine_level < 2:
             return
-        cols = self._compute_tric_hessian_columns(delta)
-        for i, idx in enumerate(self._get_tric_indices()):
-            H[:, idx] = cols[:, i]
-            H[idx, :] = cols[:, i]
+        tric = self._get_tric_indices()
         if refine_level >= 3:
+            # These probes already include the TRIC columns. Retain their
+            # cell derivatives just as in level 2, without probing twice.
             n = self.n_internal
             cols = self._compute_internal_hessian_columns(delta)
-            H[:n, :n] = (cols + cols.T) / 2
+            H[:n, :n] = (cols[:n] + cols[:n].T) / 2
+            H[n:, tric] = cols[n:, tric]
+            H[tric, n:] = cols[n:, tric].T
+        else:
+            cols = self._compute_tric_hessian_columns(delta)
+            for i, idx in enumerate(tric):
+                H[:, idx] = cols[:, i]
+                H[idx, :] = cols[:, i]
 
     def get_x(self) -> np.ndarray:
         """Return combined internal coordinates + cell parameters.
