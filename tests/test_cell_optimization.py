@@ -1092,6 +1092,22 @@ class TestRefineInitialHessian:
         H_cell = H[n_cart:, n_cart:]
         assert H_cell.shape == (pes.n_cell_dof, pes.n_cell_dof)
 
+    def test_level3_cartesian_cell_includes_atomic_block(self):
+        atoms = Atoms("Ar2", positions=[[0, 0, 0], [1.5, 0, 0]],
+                      cell=[8, 8, 8], pbc=True, calculator=LennardJones())
+        pes = CellCartesianPES(atoms, refine_initial_hessian=3)
+        assert pes.neval == 2 * pes.dim
+        # Lennard-Jones pair curvature along the bond.
+        curvature = 24 * (26 / 1.5**14 - 7 / 1.5**8)
+        assert_allclose(pes.H.asarray()[0, 0], curvature, rtol=1e-6)
+        assert_allclose(pes.H.asarray()[0, 3], -curvature, rtol=1e-6)
+
+        atoms.positions[1, 0] = 1.4
+        pes.refine_hessian(3)
+        assert pes.neval == 4 * pes.dim
+        curvature = 24 * (26 / 1.4**14 - 7 / 1.4**8)
+        assert_allclose(pes.H.asarray()[0, 0], curvature, rtol=1e-6)
+
     def test_refine_hessian_via_sella_api(self):
         """Test refine_initial_hessian through Sella API."""
         atoms = bulk('Cu', 'fcc', a=3.6)

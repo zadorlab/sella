@@ -124,12 +124,14 @@ class Sella(Optimizer):
         refine_initial_hessian : bool or int, optional
             Level of Hessian refinement via finite differences:
             - False or 0: No refinement (default)
-            - -1: Forward differences for cell blocks (n_cell_dof force calls)
+            - -1: Forward differences for cell blocks (1 + n_cell_dof force calls)
             - True or 1: Central differences for cell blocks (2 * n_cell_dof force calls)
             - 2: Also refine internal-coordinate translation/rotation blocks
               when TRICs are present (adds 2 * n_tric force calls)
-            - 3: Build the complete Cartesian Hessian (6N force calls) and,
-              when using internals, transform it to the internal basis
+            - 3: Without cell optimization, build the Cartesian Hessian
+              (6N force calls) and transform it if using internals. With
+              cell optimization, probe every coordinate, including the
+              free cell parameters, twice in the chosen coordinate basis.
             Levels 1 and 2 are no-ops when their coordinate types are absent.
         hessian_delta : float, optional
             Finite-difference displacement used for Hessian refinement.

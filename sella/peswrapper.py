@@ -2362,7 +2362,7 @@ class _CellPESMixin:
         delta : float
             Step size in physical log(F) space.
         forward : bool
-            If True, use forward differences (n_cell_dof evals) instead
+            If True, use forward differences (1 + n_cell_dof evals) instead
             of central differences (2 * n_cell_dof evals).
 
         Returns array of shape (dim, n_cell_dof).
@@ -2642,7 +2642,7 @@ class CellInternalPES(_CellPESMixin, InternalPES):
         refine_initial_hessian : bool or int
             Level of Hessian refinement via finite differences:
             - False or 0: No refinement (default)
-            - -1: Forward differences for cell blocks (n_cell_dof evals)
+            - -1: Forward differences for cell blocks (1 + n_cell_dof evals)
             - True or 1: Central differences for cell blocks (2 * n_cell_dof evals)
             - 2: Also refine translation/rotation blocks (adds 2 * n_tric evals)
             - 3: Refine full internal Hessian (2 * n_internal evals, expensive!)
@@ -3457,8 +3457,9 @@ class CellCartesianPES(_CellPESMixin, PES):
     refine_initial_hessian : bool or int, optional
         Level of Hessian refinement via finite differences:
         - False or 0: No refinement (default)
-        - -1: Forward differences for cell blocks (n_cell_dof force calls)
+        - -1: Forward differences for cell blocks (1 + n_cell_dof force calls)
         - True or 1: Central differences for cell blocks (2 * n_cell_dof force calls)
+        - 3: Also refine the Cartesian block (adds 6N force calls)
     hessian_delta : float, optional
         Finite difference step size for Hessian refinement. Default is 1e-4.
     save_hessian : str, optional
@@ -3486,6 +3487,7 @@ class CellCartesianPES(_CellPESMixin, PES):
             Level of Hessian refinement via finite differences:
             - False or 0: No refinement (default)
             - True or 1: Refine cell-related blocks only
+            - 3: Also refine the Cartesian block (adds 6N force calls)
             Note: Level 2 (TRICs) is not applicable for Cartesian coordinates.
         save_hessian : str, optional
             Path to save the initial Hessian as .npy file for analysis.
@@ -3512,6 +3514,11 @@ class CellCartesianPES(_CellPESMixin, PES):
     @property
     def n_coords(self) -> int:
         return self.n_cart
+
+    def _refine_hessian_blocks(self, H, refine_level, delta):
+        super()._refine_hessian_blocks(H, refine_level, delta)
+        if refine_level >= 3:
+            H[:self.n_cart, :self.n_cart] = self._fd_cartesian_hessian(delta)
 
     def get_x(self) -> np.ndarray:
         """Return Cartesian positions + cell parameters."""
