@@ -625,12 +625,11 @@ class Sella(Optimizer):
     def log(self, forces=None):
         if self.logfile is None:
             return
+        # ASE can log a new geometry before asking whether it converged.
+        # Reuse the cached PES gradient, but evaluate this geometry's metrics.
+        self.converged()
         if self.optimize_cell:
-            result = self._last_converged
-            if result is None or len(result) != 4:
-                fmax = self.fmax if self.fmax is not None else 0.05
-                result = self.pes.converged(fmax, smax=self.smax)
-            _, fmax, cmax, smax_actual = result
+            _, fmax, cmax, smax_actual = self._last_converged
             e = self.pes.get_f()
             traj_id = self.pes.curr.get('traj_id')
             T = strftime("%H:%M:%S", localtime())
@@ -654,10 +653,7 @@ class Sella(Optimizer):
                 line += " {:>7d}".format(traj_id)
             self.logfile.write(line + "\n")
         else:
-            result = self._last_converged
-            if result is None or len(result) != 3:
-                result = self.pes.converged(self.fmax)
-            _, fmax, cmax = result
+            _, fmax, cmax = self._last_converged
             e = self.pes.get_f()
             traj_id = self.pes.curr.get('traj_id')
             T = strftime("%H:%M:%S", localtime())

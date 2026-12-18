@@ -49,6 +49,25 @@ def test_logged_trajectory_ids_are_accepted_geometries(tmp_path, internal):
         np.testing.assert_allclose(frames[trajectory_id].positions, positions)
 
 
+@pytest.mark.parametrize("cell", [False, True])
+def test_log_reports_current_convergence_metrics(tmp_path, cell):
+    atoms = Atoms("Ar2", positions=[[0, 0, 0], [1.5, 0, 0]],
+                  cell=[8, 8, 8], pbc=cell, calculator=LennardJones())
+    logfile = tmp_path / "optimization.log"
+    opt = Sella(atoms, order=0, optimize_cell=cell, logfile=str(logfile),
+                scalar_pressure=0.001 if cell else 0.0)
+    expected = []
+    for _ in opt.irun(fmax=1e-8, steps=3):
+        result = opt.pes.converged(1e-8)
+        expected.append([result[1], result[3], result[2]] if cell
+                        else [result[1], result[2]])
+    opt.close()
+    _, rows = _read_sella_log(logfile)
+    n_metrics = 3 if cell else 2
+    actual = [[float(v) for v in row.split()[4:4 + n_metrics]] for row in rows]
+    np.testing.assert_allclose(actual, expected, atol=5e-5)
+
+
 def test_log_omits_trajectory_id_without_trajectory(tmp_path):
     atoms = Atoms("Ar2", positions=[[0, 0, 0], [1.5, 0, 0]])
     atoms.calc = LennardJones()
