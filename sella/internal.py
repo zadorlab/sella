@@ -4966,6 +4966,10 @@ class Internals(BaseInternals):
         if not angles:
             return None
 
+        # Callers can change positions directly between checks. Both the
+        # merged dummy positions and the rotation eigenpairs are cached.
+        if self.ndummies or self.internals['rotations']:
+            self._cache_check()
         bad['angles'].extend(self._bad_angles())
         bad_rotation = self._bad_rotation()
         if bad_rotation is not None:
