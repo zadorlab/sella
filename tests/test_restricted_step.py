@@ -52,6 +52,25 @@ def test_trust_region_accepts_zero_step_at_stationary_point():
     assert magnitude == 0.0
 
 
+def test_quasi_newton_flat_mode_without_force():
+    H = np.diag([0., 2., 3.])
+    for force in (0., 0.04):
+        pes = _QuadraticPES([0., -force, 0.], H)
+        with np.errstate(divide="raise", invalid="raise"):
+            step, magnitude = TrustRegion(pes, order=0, delta=0.1).get_s()
+        np.testing.assert_allclose(step, [0., force / 2, 0.])
+        np.testing.assert_allclose(magnitude, force / 2)
+
+
+def test_quasi_newton_force_in_flat_mode_hits_trust_boundary():
+    for gradient in (0.03, 0.5):
+        pes = _QuadraticPES([gradient, 0., 0.], np.diag([0., 2., 3.]))
+        with np.errstate(divide="raise", invalid="raise"):
+            step, magnitude = TrustRegion(pes, order=0, delta=0.1).get_s()
+        np.testing.assert_allclose(step, [-0.1, 0., 0.], atol=1e-10)
+        assert magnitude == 0.1
+
+
 def _assert_step_derivative(stepper, alpha):
     delta = 1e-6
     _, analytic = stepper.get_s(alpha)

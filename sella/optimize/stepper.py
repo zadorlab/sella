@@ -82,6 +82,10 @@ class NaiveStepper(BaseStepper):
         return alpha * self.dx, self.dx
 
 
+class UnboundedStepError(ArithmeticError):
+    """A nonzero force along a flat mode requires a positive shift."""
+
+
 class QuasiNewton(BaseStepper):
     alpha0 = 0.
     alphamin = 0.
@@ -116,6 +120,13 @@ class QuasiNewton(BaseStepper):
 
     def get_s(self, alpha: float) -> Tuple[np.ndarray, np.ndarray]:
         denom = self.L + alpha * self.ones
+        if alpha == 0:
+            flat = denom == 0
+            if np.any(self.Vg[flat]):
+                raise UnboundedStepError
+            # With no force along a flat mode, its step and derivative
+            # both vanish for every positive shift and in the limit at zero.
+            denom[flat] = 1.
         sproj = self.Vg / denom
         s = -self.V @ sproj
         dsda = self.V @ (self.ones * sproj / denom)
