@@ -2400,23 +2400,26 @@ class _CellPESMixin:
         self.last = self.curr.copy()
         return True
 
+    def _refine_hessian_blocks(self, H, refine_level, delta):
+        """Populate cell columns and their symmetric counterparts."""
+        n = self.n_coords
+        cols = self._compute_cell_hessian_columns(delta, forward=refine_level < 0)
+        H[:n, n:] = cols[:n]
+        H[n:, :n] = cols[:n].T
+        H[n:, n:] = (cols[n:] + cols[n:].T) / 2
+
     def refine_hessian(self, refine_level: int = 1, delta: float = 1e-4):
-        """Re-refine Hessian cell blocks via finite differences."""
+        """Re-refine the requested blocks without changing the rest."""
         if refine_level < 1:
             return
-        H = self.H.asarray()
-        n = self.n_coords
-        H_cell_cols = self._compute_cell_hessian_columns(delta)
-        H[:n, n:] = H_cell_cols[:n, :]
-        H[n:, :n] = H_cell_cols[:n, :].T
-        H_cell_cell = H_cell_cols[n:, :]
-        H[n:, n:] = (H_cell_cell + H_cell_cell.T) / 2
+        H = self.H.asarray().copy()
+        self._refine_hessian_blocks(H, refine_level, delta)
         self.set_H(H, initialized=True)
         logger.info("Hessian re-refined at level %d", refine_level)
 
     def _init_cell_hessian(self, H_old, refine_initial_hessian, hessian_delta,
                            save_hessian, H_coords_default):
-        """Build the block-diagonal initial Hessian (shared init logic).
+        """Refine all requested blocks before saving the initial Hessian.
 
         H_coords_default is used when H_old is None (caller-specific guess).
         """
@@ -2432,11 +2435,7 @@ class _CellPESMixin:
         if refine_level == 0:
             H0_full[n:, n:] = np.eye(self.n_cell_dof)
         else:
-            H_cell_cols = self._compute_cell_hessian_columns(hessian_delta, forward=refine_level < 0)
-            H0_full[:n, n:] = H_cell_cols[:n, :]
-            H0_full[n:, :n] = H_cell_cols[:n, :].T
-            H_cell_cell = H_cell_cols[n:, :]
-            H0_full[n:, n:] = (H_cell_cell + H_cell_cell.T) / 2
+            self._refine_hessian_blocks(H0_full, refine_level, hessian_delta)
 
         if save_hessian is not None:
             np.save(save_hessian, H0_full)
@@ -2708,17 +2707,6 @@ class CellInternalPES(_CellPESMixin, InternalPES):
         )
         self.initial_hessian_refinement_level = refine_level
 
-        if refine_level >= 2:
-            H_tric_cols = self._compute_tric_hessian_columns(hessian_delta)
-            tric_indices = self._get_tric_indices()
-            for i, idx in enumerate(tric_indices):
-                H0_full[:, idx] = H_tric_cols[:, i]
-                H0_full[idx, :] = H_tric_cols[:, i]
-
-        if refine_level >= 3:
-            H_int_cols = self._compute_internal_hessian_columns(hessian_delta)
-            H0_full[:self.n_internal, :self.n_internal] = (H_int_cols + H_int_cols.T) / 2
-
         self.set_H(H0_full, initialized=(refine_level == 0))
 
     @property
@@ -2755,23 +2743,18 @@ class CellInternalPES(_CellPESMixin, InternalPES):
         """
         return False
 
-    def refine_hessian(self, refine_level: int = 1, delta: float = 1e-4):
-        """Re-refine Hessian blocks (extends base with levels 2-3)."""
-        _CellPESMixin.refine_hessian(self, min(refine_level, 1), delta)
+    def _refine_hessian_blocks(self, H, refine_level, delta):
+        super()._refine_hessian_blocks(H, refine_level, delta)
         if refine_level < 2:
             return
-        H = self.H.asarray()
-        if refine_level >= 2:
-            H_tric_cols = self._compute_tric_hessian_columns(delta)
-            tric_indices = self._get_tric_indices()
-            for i, idx in enumerate(tric_indices):
-                H[:, idx] = H_tric_cols[:, i]
-                H[idx, :] = H_tric_cols[:, i]
+        cols = self._compute_tric_hessian_columns(delta)
+        for i, idx in enumerate(self._get_tric_indices()):
+            H[:, idx] = cols[:, i]
+            H[idx, :] = cols[:, i]
         if refine_level >= 3:
-            H_int_cols = self._compute_internal_hessian_columns(delta)
-            H[:self.n_internal, :self.n_internal] = (H_int_cols + H_int_cols.T) / 2
-        self.set_H(H, initialized=True)
-        logger.info("Hessian re-refined at level %d", refine_level)
+            n = self.n_internal
+            cols = self._compute_internal_hessian_columns(delta)
+            H[:n, :n] = (cols + cols.T) / 2
 
     def get_x(self) -> np.ndarray:
         """Return combined internal coordinates + cell parameters.

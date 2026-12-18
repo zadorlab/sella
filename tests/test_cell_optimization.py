@@ -1016,6 +1016,30 @@ class TestRefineInitialHessian:
         # Note: it might still be close to diagonal for simple systems
         assert H_cell.shape == (pes_refined.n_cell_dof, pes_refined.n_cell_dof)
 
+    @pytest.mark.parametrize("level", [2, 3])
+    def test_saved_fragment_hessian_includes_refinements(self, level, tmp_path):
+        atoms = molecule("H2O") + molecule("H2O")
+        atoms.positions[3:] += [2.6, 0.2, 0]
+        atoms.center(vacuum=3)
+        atoms.pbc = True
+        atoms.calc = LennardJones()
+        path = tmp_path / "hessian.npy"
+        opt = Sella(
+            atoms, order=0, internal=True, optimize_cell=True,
+            allow_fragments=True, refine_initial_hessian=level,
+            save_hessian=path, logfile=None,
+        )
+        assert len(opt.pes._get_tric_indices()) == 12
+        initial = opt.pes.H.asarray().copy()
+        np.testing.assert_array_equal(np.load(path), initial)
+
+        # Rebuilding stale internals must neither repeat the initial probes
+        # nor replace the user's saved matrix with the new guess.
+        opt._rebuild_after_bad_internals()
+        assert opt.pes.initial_hessian_refinement_level == 0
+        assert opt.pes.neval == 0
+        np.testing.assert_array_equal(np.load(path), initial)
+
     def test_refine_hessian_vs_default_different(self):
         """Test that refined Hessian differs from default."""
         # Without refinement
