@@ -992,6 +992,36 @@ class TestCellConstraints:
 class TestRefineInitialHessian:
     """Test the refine_initial_hessian option for cell optimization."""
 
+    @pytest.mark.parametrize("probe", ["hvp", "cell", "cartesian"])
+    def test_failed_probe_restores_geometry(self, monkeypatch, probe):
+        atoms = molecule("CO2")
+        atoms.center(vacuum=3)
+        atoms.pbc = True
+        atoms.calc = LennardJones()
+        pes = CellInternalPES(atoms, Internals(atoms))
+        assert len(pes.dummies) == 1
+        pes.save()
+        outer = pes.savepoint
+        positions = atoms.positions.copy()
+        dummies = pes.dummies.positions.copy()
+        cell = atoms.cell.array.copy()
+
+        def fail():
+            raise RuntimeError("failed force evaluation")
+
+        monkeypatch.setattr(pes, "_get_forces_raw", fail)
+        with pytest.raises(RuntimeError, match="failed force evaluation"):
+            if probe == "hvp":
+                pes._calc_eg(pes.get_x() + 1e-4)
+            elif probe == "cell":
+                pes._compute_cell_hessian_columns(1e-4)
+            else:
+                pes._fd_cartesian_hessian(1e-4)
+        assert pes.savepoint is outer
+        np.testing.assert_array_equal(atoms.positions, positions)
+        np.testing.assert_array_equal(pes.dummies.positions, dummies)
+        np.testing.assert_array_equal(atoms.cell.array, cell)
+
     def test_refine_hessian_produces_nonzero_coupling(self):
         """Test that refine_initial_hessian produces non-zero coupling blocks."""
         atoms = bulk('Cu', 'fcc', a=3.6)
