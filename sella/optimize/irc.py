@@ -82,16 +82,28 @@ class IRC(Optimizer):
         steps: Optional[int] = None,
         direction: str = 'forward',
     ):
+        """Follow one branch from a saddle with a negative Hessian mode.
+
+        The initial iterative diagonalization can explore up to all free
+        coordinates if it finds only stable modes. Set ``maxiter`` in
+        ``peskwargs`` to limit that search. If no negative mode is found,
+        raise RuntimeError before taking a step.
+        """
         if direction not in ['forward', 'reverse']:
             raise ValueError('direction must be one of "forward" or '
                              '"reverse"!')
 
         if self.v0ts is None:
-            # Initial diagonalization
-            self.pes.kick(0, True, **self.peskwargs)
+            # A stable initial mode can return to the saddle on the first
+            # corrector step and spuriously satisfy the convergence test.
+            self.pes.kick(0, True, require_negative=True, **self.peskwargs)
             self.H0 = self.pes.get_H().asarray().copy()
             Hw = self.H0 / np.outer(self.sqrtm, self.sqrtm)
-            _, vecs = eigh(Hw)
+            evals, vecs = eigh(Hw)
+            if evals[0] >= 0:
+                raise RuntimeError(
+                    "IRC requires a negative mode in the initial Hessian."
+                )
             self.v0ts = self.dx * vecs[:, 0] / self.sqrtm
 
             # force v0ts to be the direction where the first non-zero
