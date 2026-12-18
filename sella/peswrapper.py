@@ -582,9 +582,6 @@ class PES:
         n_cols = len(indices)
         H_cols = np.zeros((n_rows, n_cols))
         x0 = self.get_x()
-        cell0 = self.atoms.get_cell().array.copy()
-        pos0 = self.atoms.positions.copy()
-        dpos0 = None if self.dummies is None else self.dummies.positions.copy()
 
         suffix = " (forward)" if forward else ""
         if forward:
@@ -598,16 +595,10 @@ class PES:
                         label, n_evals)
 
         def _probe(idx, sign):
-            # Restore before every probe because curvilinear and cell updates
-            # are path-dependent.
-            self.atoms.positions = pos0.copy()
-            if dpos0 is not None:
-                self.dummies.positions = dpos0.copy()
-            self.atoms.set_cell(cell0, scale_atoms=False)
+            # Every displacement must start at the same geometry.
             x_probe = x0.copy()
             x_probe[idx] += sign * delta
-            self.set_x(x_probe)
-            return self.eval()[1]
+            return self._calc_eg(x_probe)[1]
 
         for col, idx in enumerate(indices):
             g_plus = _probe(idx, +1)
@@ -624,10 +615,6 @@ class PES:
                 logger.info("Refining %s Hessian%s: %d/%d force calls",
                             label, suffix, count, n_evals)
 
-        self.atoms.positions = pos0
-        if dpos0 is not None:
-            self.dummies.positions = dpos0
-        self.atoms.set_cell(cell0, scale_atoms=False)
         self.curr['x'] = None
         self.curr['f'] = None
         self.curr['g'] = None
@@ -641,25 +628,26 @@ class PES:
         H_cols = np.empty((ncart, ncart))
         logger.info("Refining Cartesian Hessian: 0/%d force calls", 2 * ncart)
 
-        for column in range(ncart):
-            displaced = positions.copy().reshape(-1)
-            displaced[column] += delta
-            self.atoms.positions = displaced.reshape((-1, 3))
-            _, g_plus = PES.eval(self)
+        try:
+            for column in range(ncart):
+                displaced = positions.copy().reshape(-1)
+                displaced[column] += delta
+                self.atoms.positions = displaced.reshape((-1, 3))
+                _, g_plus = PES.eval(self)
 
-            displaced[column] -= 2 * delta
-            self.atoms.positions = displaced.reshape((-1, 3))
-            _, g_minus = PES.eval(self)
-            H_cols[:, column] = (g_plus - g_minus) / (2 * delta)
+                displaced[column] -= 2 * delta
+                self.atoms.positions = displaced.reshape((-1, 3))
+                _, g_minus = PES.eval(self)
+                H_cols[:, column] = (g_plus - g_minus) / (2 * delta)
 
-            if ((column + 1) % max(ncart // 10, 1) == 0
-                    or column == ncart - 1):
-                logger.info(
-                    "Refining Cartesian Hessian: %d/%d force calls",
-                    2 * (column + 1), 2 * ncart,
-                )
-
-        self.atoms.positions = positions
+                if ((column + 1) % max(ncart // 10, 1) == 0
+                        or column == ncart - 1):
+                    logger.info(
+                        "Refining Cartesian Hessian: %d/%d force calls",
+                        2 * (column + 1), 2 * ncart,
+                    )
+        finally:
+            self.atoms.positions = positions
         self.curr['x'] = None
         self.curr['f'] = None
         self.curr['g'] = None
@@ -766,13 +754,14 @@ class PES:
         return f, g
 
     def _calc_eg(self, x):
+        previous = self.savepoint
         self.save()
-        self.set_x(x)
-
-        f, g = self.eval()
-
-        self.restore()
-        return f, g
+        try:
+            self.set_x(x)
+            return self.eval()
+        finally:
+            self.restore()
+            self.savepoint = previous
 
     def get_scons(self):
         """Returns displacement vector for linear constraint correction."""
