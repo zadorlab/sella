@@ -83,6 +83,7 @@ class Sella(Optimizer):
         exact_geodesic: bool = None,
         max_cpu_threads: Optional[int] = None,
         hessian_delta: float = 1e-4,
+        guard_collisions: bool = True,
         **kwargs
     ):
         """Initialize Sella optimizer.
@@ -152,6 +153,11 @@ class Sella(Optimizer):
             If True, write timestamped progress messages for numerical Hessian
             force evaluations to ``logfile``. Default is False, which leaves
             the standard optimization table unchanged.
+        guard_collisions : bool, optional
+            For nonperiodic internal-coordinate minimizations, halve a step
+            that creates a new contact below max(0.5 Å, 0.4 times the sum
+            of the covalent radii). Raise RuntimeError if ten halvings
+            still create a collision. Set False to allow such contacts.
         """
         # Cap CPU threads first, before any heavy BLAS work (Hessian
         # refinement, internal-coordinate setup) runs in initialize_pes.
@@ -166,6 +172,7 @@ class Sella(Optimizer):
         self.optimize_cell = optimize_cell
         self.allow_fragments = allow_fragments
         self.niggli = niggli
+        self.guard_collisions = guard_collisions
         self.exact_geodesic = exact_geodesic if exact_geodesic is not None else True
         self.smax = smax
         self.refine_initial_hessian = refine_initial_hessian
@@ -360,6 +367,7 @@ class Sella(Optimizer):
                 self.pes = InternalPES(
                     atoms,
                     internals=internal,
+                    guard_collisions=self.guard_collisions and order == 0,
                     trajectory=trajectory,
                     eta=eta,
                     v0=v0,
@@ -516,6 +524,9 @@ class Sella(Optimizer):
         return smag_int, smag_cell
 
     def _update_trust_radius(self, rho, s, smag):
+        if isinstance(self.pes, InternalPES) and self.pes.step_scale < 1.:
+            smag *= self.pes.step_scale
+            self.delta = max(self.delta_min, smag)
         if rho is None:
             self.rho = 1.
             return

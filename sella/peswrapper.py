@@ -4,8 +4,10 @@ from typing import Union, Callable
 import numpy as np
 from scipy.linalg import eigh, expm, expm_frechet, logm, polar, qr, solve_triangular, svd as _scipy_svd
 from scipy.integrate import LSODA
+from scipy.spatial.distance import pdist
 from ase import Atoms
 from ase.build import niggli_reduce
+from ase.data import covalent_radii
 from ase.utils import basestring
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.io.trajectory import Trajectory
@@ -27,6 +29,7 @@ from sella._constants import _LSTSQ_RCOND
 
 
 _LINEAR_DUMMY_PROJECTION_TOL = 1e-7
+_MAX_COLLISION_HALVINGS = 10
 
 
 def _hessian_matvec(H, v):
@@ -977,13 +980,16 @@ class PES:
         Hdx = _hessian_matvec(H, dx)
         return g.T @ dx + (dx.T @ Hdx) / 2.
 
+    def _apply_step(self, x0, dx):
+        return self.set_x(x0 + dx)
+
     def kick(self, dx, diag=False, **diag_kwargs):
         x0 = self.get_x()
         f0 = self.get_f()
         g0 = self.get_g()
         B0 = self.H
 
-        dx_initial, dx_final, g_par = self.set_x(x0 + dx)
+        dx_initial, dx_final, g_par = self._apply_step(x0, dx)
 
         df_pred = self.get_df_pred(dx_initial, g0, B0)
         dg_actual = self.get_g() - g_par
@@ -1024,6 +1030,7 @@ class InternalPES(PES):
         iterative_stepper: int = 0,
         auto_find_internals: bool = True,
         exact_geodesic: bool = False,
+        guard_collisions: bool = False,
         refine_initial_hessian: Union[bool, int] = False,
         hessian_delta: float = 1e-4,
         save_hessian: str = None,
@@ -1066,6 +1073,17 @@ class InternalPES(PES):
         self.bad_int = None
         self.iterative_stepper = iterative_stepper
         self.exact_geodesic = exact_geodesic
+        self.step_scale = 1.
+        self._collision_cutoffs = None
+        if (guard_collisions and not self.n_cell_dof
+                and not atoms.pbc.any() and len(atoms) > 1):
+            # MolecularOptimizationBench cutoffs in pdist order. Only the
+            # real atoms are sent to the calculator.
+            radii = covalent_radii[atoms.numbers]
+            i, j = np.triu_indices(len(atoms), 1)
+            self._collision_cutoffs = np.maximum(
+                0.5, 0.4 * (radii[i] + radii[j])
+            )
 
         self._pinv_cache = _LRU2()
         self._qr_cache = _LRU2()
@@ -1356,6 +1374,43 @@ class InternalPES(PES):
     def _restore_internal_positions(self, pos0, dpos0):
         self.atoms.positions = pos0
         self.dummies.positions = dpos0
+
+    def _apply_step(self, x0, dx):
+        """Backtrack optimizer steps before evaluating the new geometry.
+
+        Leave set_x unchanged for finite differences and constraint trials.
+        The returned tangents must describe the accepted step for the model
+        prediction, gradient transport and Hessian update.
+        """
+        self.step_scale = 1.
+        cutoffs = self._collision_cutoffs
+        if cutoffs is None:
+            return self.set_x(x0 + dx)
+
+        pos0, dpos0 = self.apos, self.dpos
+        # Only compute the initial distances if a proposed contact is short.
+        initially_clear = None
+        for attempt in range(_MAX_COLLISION_HALVINGS + 1):
+            scale = 0.5 ** attempt
+            accepted = False
+            try:
+                result = self.set_x(x0 + scale * dx)
+                close = pdist(self.atoms.positions) < cutoffs
+                if close.any():
+                    if initially_clear is None:
+                        initially_clear = pdist(pos0) >= cutoffs
+                    if np.any(close & initially_clear):
+                        continue
+                accepted = True
+                self.step_scale = scale
+                return result
+            finally:
+                if not accepted:
+                    self._restore_internal_positions(pos0, dpos0)
+        raise RuntimeError(
+            "Internal step still creates an atomic collision after "
+            f"{_MAX_COLLISION_HALVINGS} halvings."
+        )
 
     def _iterative_residual_rms(self, target):
         current = self.get_x()
