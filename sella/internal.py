@@ -4902,8 +4902,13 @@ class Internals(BaseInternals):
             _angle_value_batched(angle_pos, tvecs['angles_padded'])
         )
         angle_vals = angle_vals_padded[:angles.n_actual]
-        bad_mask = ~((self.atol < angle_vals)
-                     & (angle_vals < np.pi - self.atol))
+        # Give existing bends up to five degrees of hysteresis so a small
+        # motion across the construction threshold does not trigger repeated
+        # rebuilds. Retain a nonzero guard for small custom tolerances.
+        slack = min(np.deg2rad(5.), self.atol / 3.)
+        bad_atol = self.atol - slack
+        bad_mask = ~((bad_atol < angle_vals)
+                     & (angle_vals < np.pi - bad_atol))
         return [self.internals['angles'][idx] for idx in np.where(bad_mask)[0]]
 
     def _bad_rotation_from_cached_eigh(self, rotations, cached_eigh):

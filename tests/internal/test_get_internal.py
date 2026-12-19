@@ -748,6 +748,30 @@ class TestInternalEquality:
         assert len(cons.internals['bonds']) == 1
 
 
+@pytest.mark.parametrize("atol, allowed, rejected", [
+    (15., 167., 172.),
+    (3., 177.5, 179.),
+])
+def test_bad_angle_check_has_hysteresis(atol, allowed, rejected):
+    """Keep a bend across small threshold crossings but reject linearity."""
+    def water(degrees):
+        theta = np.radians(degrees)
+        return [[0, 0, 0], [0.96, 0, 0],
+                [0.96 * np.cos(theta), 0.96 * np.sin(theta), 0]]
+
+    atoms = Atoms('OH2', positions=water(160.))
+    ints = Internals(atoms, atol=atol)
+    ints.find_all_bonds()
+    ints.find_all_angles()
+    assert len(ints.internals['angles']) == 1
+
+    ints.atoms.positions[:] = water(allowed)
+    assert ints.check_for_bad_internals() is None
+
+    ints.atoms.positions[:] = water(rejected)
+    assert ints.check_for_bad_internals() is not None
+
+
 class TestForbid:
     """Regression tests for forbid_* keeping parallel lists in sync.
 
