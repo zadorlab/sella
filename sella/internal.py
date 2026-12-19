@@ -3746,13 +3746,8 @@ class Internals(BaseInternals):
     ) -> None:
         BaseInternals.__init__(self, atoms, dummies, dinds)
         self.atol = atol * np.pi / 180.
-        # Fragment-welding redundancy (see _mst_welding_bonds). Augmentation is
-        # ON by default: it closes fragment rings, symmetrizes extended contact
-        # interfaces, and makes welding permutation-invariant, at the cost of
-        # redundant internals (which Sella handles). It is provably inert on
-        # generic asymmetric systems -- the physical gate means only genuine
-        # near-degenerate contacts qualify -- so it only acts where the bare
-        # spanning tree would be biased.
+        # Keep comparable short contacts at fragment interfaces, even
+        # if they are redundant in a minimum spanning tree.
         self._weld_augment = True
         self._weld_tol = 0.15    # add contacts within 15% of an interface min
         self._weld_gate = 1.4    # ... and <= 1.4 x sum(covalent radii)
@@ -4158,20 +4153,11 @@ class Internals(BaseInternals):
         return results
 
     def _mst_welding_bonds(self, labels):
-        """Connect disconnected fragments with a minimum-spanning-tree of the
-        shortest inter-fragment atom contacts.
+        """Connect fragments using short contacts and a spanning tree.
 
-        Returns a list of ``(i, j, ts)`` links (``ts`` = integer cell
-        translation) that merge all fragments into one connected graph, adding
-        exactly ``n_components - 1`` bonds -- each the shortest contact joining
-        two still-separate components.
-
-        This replaces the old "inflate the covalent-radius multiplier until the
-        graph connects" welding, which grew the cutoff to ~2-3x and then added
-        *every* inter-fragment pair under it -- manufacturing grossly stretched
-        (4-6 A) and transannular bonds.  Shortest-first linking never prefers a
-        transannular contact over the genuine short link, and adds only the
-        minimal set needed for a complete internal-coordinate system.
+        Keep near-minimum contacts within the covalent cutoff, then add
+        the shortest remaining links needed to connect all components.
+        Each link is an (i, j, ts) tuple with integer cell translation ts.
 
         ``labels`` follows the ``find_all_bonds`` convention: ``>= 0`` is a
         fragment id and ``-1`` marks a lone (unbonded) atom, treated here as its
@@ -4216,25 +4202,9 @@ class Internals(BaseInternals):
         if self._weld_augment:
             tol = self._weld_tol
             gate = self._weld_gate
-            # Connection scale: the largest edge in a minimum spanning tree over
-            # the raw components -- the smallest possible "max contact distance"
-            # that connects everything, i.e. exactly where the old flooding
-            # welding stopped inflating its cutoff. Augmenting up to this scale
-            # (and never beyond) restores flooding's redundant-but-bounded
-            # contact set: it can never add a contact LONGER than the
-            # unavoidable minimal weld, yet it recovers the extra near-min
-            # contacts a bare tree drops. This is geometry-adaptive, so it
-            # handles weakly-bonded / large-vdW fragments (e.g. noble-gas
-            # clusters) whose real contacts sit far outside a covalent-radius
-            # gate, without loosening that gate for tightly-bonded organics.
-            raw_set = _DisjointSet(next_label, n_components)
-            dmst_max = 0.0
-            for k in order:
-                if raw_set.n_active == 1:
-                    break
-                if raw_set.union(int(comp[ii[k]]), int(comp[jj[k]])):
-                    if best_dist[k] > dmst_max:
-                        dmst_max = best_dist[k]
+            # A distant fragment can require a long tree edge. Using its
+            # length to admit extra contacts everywhere else can create
+            # tens of thousands of redundant dihedrals in dense clusters.
 
             # Shortest contact per component-pair (order is sorted, so the first
             # time a pair is seen is its minimum).
@@ -4250,12 +4220,10 @@ class Internals(BaseInternals):
                 rcov_sum = (covalent_radii[self.atoms.numbers[a]]
                             + covalent_radii[self.atoms.numbers[b]])
                 # Near this interface's own minimum (never a transannular
-                # contact within a tight interface) AND within either the
-                # covalent gate or the geometry-adaptive connection scale.
-                if best_dist[k] <= dmin * (1. + tol) and (
-                    best_dist[k] <= gate * rcov_sum
-                    or best_dist[k] <= dmst_max * (1. + tol)
-                ):
+                # contact within a tight interface) AND within the covalent
+                # gate.
+                if (best_dist[k] <= dmin * (1. + tol)
+                        and best_dist[k] <= gate * rcov_sum):
                     self._record_link(links, have, a, b, best_ts[k])
                     weld_set.union(int(comp[a]), int(comp[b]))
 
@@ -4902,8 +4870,13 @@ class Internals(BaseInternals):
             _angle_value_batched(angle_pos, tvecs['angles_padded'])
         )
         angle_vals = angle_vals_padded[:angles.n_actual]
-        bad_mask = ~((self.atol < angle_vals)
-                     & (angle_vals < np.pi - self.atol))
+        # Give existing bends up to five degrees of hysteresis so a small
+        # motion across the construction threshold does not trigger repeated
+        # rebuilds. Retain a nonzero guard for small custom tolerances.
+        slack = min(np.deg2rad(5.), self.atol / 3.)
+        bad_atol = self.atol - slack
+        bad_mask = ~((bad_atol < angle_vals)
+                     & (angle_vals < np.pi - bad_atol))
         return [self.internals['angles'][idx] for idx in np.where(bad_mask)[0]]
 
     def _bad_rotation_from_cached_eigh(self, rotations, cached_eigh):

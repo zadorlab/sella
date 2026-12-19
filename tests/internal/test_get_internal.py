@@ -513,6 +513,33 @@ class TestTRICs:
 
         assert np.isfinite(ints.jacobian()).all()
 
+    def test_weld_augmentation_respects_covalent_gate(self):
+        """Contacts beyond the covalent gate get only minimal MST welds.
+
+        Every contact in an Ar13 icosahedron is far outside the gate but
+        within the MST connection scale; admitting those welded 42 pairs
+        (the centre atom to all 12 shell atoms), and in condensed molecular
+        clusters the angle/dihedral count grew combinatorially.
+        """
+        from ase.cluster import Icosahedron
+
+        atoms = Icosahedron('Ar', 2)
+        ints = Internals(atoms, allow_fragments=False)
+        ints.find_all_bonds()
+
+        assert len(ints.internals['bonds']) == len(atoms) - 1
+
+    def test_weld_preserves_near_contacts_and_connects_distant_atom(self):
+        # All three triangle edges lie between the initial bonding cutoff
+        # and the weld cutoff. Only one link to the fourth atom is needed.
+        atoms = Atoms("H4", positions=[
+            [0., 0., 0.], [0.82, 0., 0.], [0.41, 0.71, 0.], [0., 0., 5.],
+        ])
+        ints = Internals(atoms)
+        ints.find_all_bonds()
+        pairs = {tuple(sorted(b.indices)) for b in ints.internals["bonds"]}
+        assert pairs == {(0, 1), (0, 2), (1, 2), (0, 3)}
+
     def test_validate_basis_with_trics(self):
         """Test that validate_basis correctly calculates DOF with TRICs."""
         # Two water molecules far apart - use explicit element list for clarity
@@ -746,6 +773,30 @@ class TestInternalEquality:
         cons.fix_bond((0, 1), target=1.0)
         cons.fix_bond((1, 0), target=2.0)
         assert len(cons.internals['bonds']) == 1
+
+
+@pytest.mark.parametrize("atol, allowed, rejected", [
+    (15., 167., 172.),
+    (3., 177.5, 179.),
+])
+def test_bad_angle_check_has_hysteresis(atol, allowed, rejected):
+    """Keep a bend across small threshold crossings but reject linearity."""
+    def water(degrees):
+        theta = np.radians(degrees)
+        return [[0, 0, 0], [0.96, 0, 0],
+                [0.96 * np.cos(theta), 0.96 * np.sin(theta), 0]]
+
+    atoms = Atoms('OH2', positions=water(160.))
+    ints = Internals(atoms, atol=atol)
+    ints.find_all_bonds()
+    ints.find_all_angles()
+    assert len(ints.internals['angles']) == 1
+
+    ints.atoms.positions[:] = water(allowed)
+    assert ints.check_for_bad_internals() is None
+
+    ints.atoms.positions[:] = water(rejected)
+    assert ints.check_for_bad_internals() is not None
 
 
 class TestForbid:
