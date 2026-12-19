@@ -17,7 +17,7 @@ from ase.calculators.emt import EMT
 from sella import Sella
 from sella.linalg import ApproximateHessian, NumericalHessian, SparseInternalHessians
 from sella.internal import Constraints, Dihedral, Internals
-from sella.peswrapper import PES, InternalPES
+from sella.peswrapper import PES, InternalPES, GeometryUpdateError
 from sella.eigensolvers import exact, rayleigh_ritz
 from sella.optimize import stepper as stepper_module
 
@@ -446,6 +446,69 @@ def test_sella_reuses_matching_restricted_step_spectrum():
     opt._last_step_basis = basis.copy()
     with pytest.raises(AssertionError, match="should be reused"):
         opt._should_diagonalize()
+
+
+class TestGeometryUpdateRecovery:
+    """A failed geodesic update restores the geometry and rebuilds internals."""
+
+    @pytest.mark.parametrize("cell", [False, True])
+    def test_retry_with_smaller_step(self, monkeypatch, cell):
+        atoms = molecule("H2O")
+        if cell:
+            atoms.center(vacuum=3)
+            atoms.pbc = True
+        atoms.calc = EMT()
+        opt = Sella(atoms, order=0, internal=True, optimize_cell=cell,
+                    logfile=None)
+        original = opt.pes
+        positions = atoms.positions.copy()
+        lattice = atoms.cell.array.copy()
+        radii = (opt.delta, opt.delta_cell)
+        attempts = []
+        predict = opt._predict_step
+
+        def record_attempt():
+            np.testing.assert_array_equal(atoms.positions, positions)
+            np.testing.assert_array_equal(atoms.cell.array, lattice)
+            attempts.append((opt.delta, opt.delta_cell))
+            return predict()
+
+        def failing_kick(*args, **kwargs):
+            atoms.positions += 0.3
+            if cell:
+                atoms.cell *= 1.1
+            original.save()  # Simulate a nested Hessian probe.
+            raise GeometryUpdateError("failed update")
+
+        monkeypatch.setattr(opt, "_predict_step", record_attempt)
+        monkeypatch.setattr(original, "kick", failing_kick)
+        opt.run(fmax=0., steps=1)
+        assert opt.nsteps == 1
+        assert opt.pes is not original
+        assert attempts == [radii, (radii[0] / 2, radii[1] / 2)]
+        assert not np.array_equal(atoms.positions, positions)
+
+    def test_repeated_failures_restore_geometry_and_raise(self, monkeypatch):
+        atoms = molecule("CO2")
+        atoms.calc = EMT()
+        opt = Sella(atoms, order=0, internal=True, logfile=None)
+        positions = atoms.positions.copy()
+        dummies = opt.pes.dummies.positions.copy()
+        calls = []
+
+        def failing_kick(pes, *args, **kwargs):
+            calls.append(True)
+            atoms.positions += 0.3
+            pes.dummies.positions += 0.2
+            raise GeometryUpdateError("failed update")
+
+        monkeypatch.setattr(InternalPES, "kick", failing_kick)
+        with pytest.raises(GeometryUpdateError, match="failed update"):
+            opt.run(fmax=0., steps=1)
+        assert len(calls) == 1 + opt.max_geometry_update_retries
+        assert opt.nsteps == 0
+        np.testing.assert_array_equal(atoms.positions, positions)
+        np.testing.assert_array_equal(opt.pes.dummies.positions, dummies)
 
 
 class TestLinearMolecule:
