@@ -521,7 +521,20 @@ class Sella(Optimizer):
             return
 
         smag_int, smag_cell = self._cell_trust_components(s, smag)
-        if rho < 1. / self.rho_dec or rho > self.rho_dec:
+        shrink = rho < 1. / self.rho_dec or rho > self.rho_dec
+        if (shrink and self.ord == 0 and self.internal and not self.optimize_cell
+                and self.delta <= min(10 * self.delta_min, 1e-3)):
+            # Rounding in energy differences can pin small internal steps at
+            # the radius floor. Trust the endpoint forces only if their work
+            # agrees with the predicted decrease within the growth window.
+            work_ratio = self.pes._force_ratio
+            if (work_ratio is not None
+                    and 1. / self.rho_inc < work_ratio < self.rho_inc):
+                logger.debug("Using force work ratio %.3g for noisy energy "
+                             "ratio %.3g", work_ratio, rho)
+                rho = work_ratio
+                shrink = False
+        if shrink:
             component_tol = (
                 32 * np.finfo(float).eps * max(1.0, abs(float(smag)))
             )
