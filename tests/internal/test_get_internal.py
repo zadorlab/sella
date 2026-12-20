@@ -529,6 +529,20 @@ class TestTRICs:
 
         assert len(ints.internals['bonds']) == len(atoms) - 1
 
+    def test_sn2_welding_does_not_add_chloride_hydrogen_contacts(self):
+        # In the SN2 saddle from #92 both stretched C-Cl bonds need
+        # welding. The nearby Cl...H contacts must not become extra
+        # bonds just because the counterion is far away.
+        atoms = Atoms("CCl2H3Na", positions=[
+            [0., 0., 0.], [0., 0., 2.32], [0., 0., -2.32],
+            [1.07, 0., 0.], [-0.535, 0.927, 0.], [-0.535, -0.927, 0.],
+            [3.6, 0., 4.67],
+        ])
+        ints = Internals(atoms)
+        ints.find_all_bonds()
+        pairs = {tuple(sorted(b.indices)) for b in ints.internals["bonds"]}
+        assert pairs == {(0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (1, 6)}
+
     def test_weld_preserves_near_contacts_and_connects_distant_atom(self):
         # All three triangle edges lie between the initial bonding cutoff
         # and the weld cutoff. Only one link to the fourth atom is needed.
