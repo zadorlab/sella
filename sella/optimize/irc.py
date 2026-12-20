@@ -9,7 +9,7 @@ from ase.io.trajectory import Trajectory, TrajectoryWriter
 from ase.optimize.optimize import Optimizer
 
 from sella._ase_compat import disable_logfile_if_none
-from sella.peswrapper import PES
+from sella.peswrapper import PES, _rigid_motion_nullspace
 from .restricted_step import IRCTrustRegion
 from .stepper import QuasiNewtonIRC
 
@@ -175,12 +175,49 @@ class IRC(Optimizer):
 
         self.d1 *= 0.
 
+    def _vibrational_basis(self):
+        """Return free directions orthogonal to allowed rigid motions."""
+        if len(self.atoms) == 1:
+            # Single-particle model potentials have no internal vibrations.
+            return self.pes.get_Ufree()
+        normals = self.pes.get_Ucons()
+        if self.atoms.pbc.any():
+            # Rotating the atoms relative to a fixed cell can change E.
+            n = len(self.atoms)
+            rigid = np.tile(np.eye(3), (n, 1)) / np.sqrt(n)
+        else:
+            rigid = _rigid_motion_nullspace(self.atoms.positions)
+
+        if normals.shape[1]:
+            # Only remove rigid motions that satisfy the constraints.
+            # Projecting a translation onto the free atoms, for example,
+            # could remove a bond stretch relative to a frozen atom.
+            overlap = normals.T @ rigid
+            # Keep the complete right basis without constructing a large
+            # square left basis when there are many constraints.
+            _, s, vt = np.linalg.svd(
+                overlap, full_matrices=overlap.shape[0] < overlap.shape[1]
+            )
+            # Both bases are orthonormal, so use an absolute rank cutoff
+            # even when every overlap is roundoff.
+            rigid = rigid @ vt[np.count_nonzero(s > 1e-10):].T
+        if not rigid.shape[1]:
+            return self.pes.get_Ufree()
+        excluded = np.column_stack((normals, rigid))
+        Q, _ = np.linalg.qr(excluded, mode='complete')
+        return Q[:, excluded.shape[1]:]
+
     def converged(self, forces=None):
-        if self.first:
+        """Require small forces and positive vibrational curvature."""
+        if self.first or not self.pes.converged(self.fmax)[0]:
             return False
-        evals = self.pes.H.evals
-        return (self.pes.converged(self.fmax)[0]
-                and evals is not None and evals[0] > 0)
+        # The signs of near-zero rigid eigenvalues are numerically arbitrary.
+        basis = self._vibrational_basis()
+        if not basis.shape[1]:
+            # Every allowed motion is rigid.
+            return True
+        evals = self.pes.get_HL_projected(basis).evals
+        return evals is not None and evals[0] > 0
 
     def gradient_converged(self, gradient=None):
         # ASE >= 3.28's Optimizer.irun checks gradient_converged() rather than
