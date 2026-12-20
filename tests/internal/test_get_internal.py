@@ -70,6 +70,23 @@ def test_bad_angles_use_current_dummy_positions():
     assert internal.check_for_bad_internals()["angles"]
 
 
+def test_bad_rotation_uses_current_positions():
+    atoms = molecule("CH4")
+    internal = Internals(atoms)
+    internal.find_all_bonds()
+    internal.find_all_angles()
+    internal.add_rotation()
+    internal.jacobian()  # Cache the rotation eigenvalues.
+    assert internal.check_for_bad_internals() is None
+
+    # Inverting a tetrahedron preserves every bond angle but makes the
+    # best rotation back to the reference geometry nonunique.
+    atoms.positions *= -1
+    bad = internal.check_for_bad_internals()
+    assert bad is not None
+    assert isinstance(bad["angles"][0], Rotation)
+
+
 class TestStarImproperDihedrals:
     @staticmethod
     def _make_star(coordination, distorted=False, extended=False):
