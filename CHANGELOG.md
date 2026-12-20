@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+* With `optimize_cell=True` and `internal=False`, `refine_initial_hessian=3`
+  now refines the atomic Hessian as well, adding 6N force evaluations for
+  N atoms. Use level 1 to refine only the cell-related blocks.
+
 ## 2.6.0
 
 ### Packaging
