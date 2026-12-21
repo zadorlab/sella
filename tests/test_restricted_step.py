@@ -1,10 +1,11 @@
 import numpy as np
 
 from sella.linalg import ApproximateHessian
-from sella.optimize.restricted_step import TrustRegion
+from sella.optimize.restricted_step import IRCTrustRegion, TrustRegion
 from sella.optimize.stepper import (
     PartitionedRationalFunctionOptimization,
     QuasiNewton,
+    QuasiNewtonIRC,
     RationalFunctionOptimization,
 )
 
@@ -69,6 +70,28 @@ def test_quasi_newton_force_in_flat_mode_hits_trust_boundary():
             step, magnitude = TrustRegion(pes, order=0, delta=0.1).get_s()
         np.testing.assert_allclose(step, [-0.1, 0., 0.], atol=1e-10)
         assert magnitude == 0.1
+
+
+def test_irc_flat_mode_cancels_accumulated_displacement():
+    pes = _QuadraticPES([0., 0.04, 0.], np.diag([0., 2., 3.]))
+    d1 = np.array([0.05, 0., 0.])
+    stepper = QuasiNewtonIRC(pes.g, pes.H, d1=d1)
+    with np.errstate(divide="raise", invalid="raise"):
+        step, derivative = stepper.get_s(0.)
+    np.testing.assert_allclose(step, [-0.05, -0.02, 0.])
+    np.testing.assert_allclose(derivative, [0., 0.01, 0.])
+
+
+def test_irc_force_in_flat_mode_hits_shifted_trust_boundary():
+    pes = _QuadraticPES([0.03, 0., 0.], np.diag([0., 2., 3.]))
+    d1 = np.array([0.05, 0., 0.])
+    restricted = IRCTrustRegion(
+        pes, order=0, delta=0.1, d1=d1, sqrtm=np.ones(3), method=QuasiNewtonIRC
+    )
+    with np.errstate(divide="raise", invalid="raise"):
+        step, magnitude = restricted.get_s()
+    np.testing.assert_allclose(step + d1, [-0.1, 0., 0.], atol=1e-10)
+    assert magnitude == 0.1
 
 
 def _assert_step_derivative(stepper, alpha):
