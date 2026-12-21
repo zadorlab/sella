@@ -45,10 +45,11 @@ If you are using Sella or you wish to use Sella, let me know!
 For more information on how to use Sella, please check the [wiki](https://github.com/zadorlab/sella/wiki).
 
 For saddle searches on weakly bound atomic clusters, such as noble-gas
-clusters, we recommend Cartesian coordinates (`internal=False`). When
-there are no covalent bonds, Sella may connect the atoms with only a
-spanning tree. The resulting internal coordinates can make saddle
-searches less reliable.
+clusters, Cartesian coordinates (`internal=False`) can be more reliable.
+When all bonds in a nonperiodic cluster come from fragment welding,
+Sella supplements the internal coordinates with distances between atoms
+that share a welded neighbor. These distances describe the local geometry
+without generating additional angles or dihedrals.
 
 ## How to cite
 

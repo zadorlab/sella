@@ -1619,6 +1619,10 @@ class Bond(Internal):
         return atoms.positions[j] - atoms.positions[i] + tvecs[0]
 
 
+class _AuxiliaryDistance(Bond):
+    """A stretch coordinate that is not an edge of the bond graph."""
+
+
 def _angle(
     pos: jnp.ndarray,
     tvecs: jnp.ndarray
@@ -3819,6 +3823,7 @@ class Internals(BaseInternals):
                 g.copy() for g in self.fragment_atom_groups
             ]
         new._all_bonds_welded = self._all_bonds_welded
+        new._weld_augment = self._weld_augment
         new._invalidate_structure()
         return new
 
@@ -4313,10 +4318,31 @@ class Internals(BaseInternals):
             self._invalidate_structure()
             self.cons._invalidate_structure()
 
+    def _connectivity_bonds(self):
+        """Exclude auxiliary distances from topology and coordination counts."""
+        return (b for b in self.internals['bonds']
+                if not isinstance(b, _AuxiliaryDistance))
+
+    def _use_cluster_distances(self):
+        return (self._all_bonds_welded and self._weld_augment
+                and not self.atoms.pbc.any())
+
+    def _add_cluster_distances(self, bonds):
+        """Supplement a welded atomic cluster with local 1-3 distances.
+
+        For each pair of welds i-j and j-k, the i-k distance describes
+        the same triangle as the two stretches and the bend. Treat it as
+        a redundant coordinate without creating more angles or torsions.
+        """
+        pairs = {tuple(sorted((b1.indices[1], b2.indices[1])))
+                 for group in bonds for b1, b2 in combinations(group, 2)}
+        for pair in sorted(pairs):
+            self._ignore_duplicate(self.add_bond, _AuxiliaryDistance(pair))
+
     def _initial_bond_adjacency(self, max_bonds):
         nbonds = np.zeros(self.natoms, dtype=np.int32)
         c10y = -np.ones((self.natoms, max_bonds), dtype=np.int32)
-        for bond in self.internals['bonds']:
+        for bond in self._connectivity_bonds():
             i, j = bond.indices
             if i >= self.natoms or j >= self.natoms:
                 continue
@@ -4479,12 +4505,15 @@ class Internals(BaseInternals):
         self,
     ) -> None:
         bonds = [[] for _ in range(self.natoms)]
-        for bond in self.internals['bonds']:
+        for bond in self._connectivity_bonds():
             i, j = bond.indices
             if i >= self.natoms or j >= self.natoms:
                 continue
             bonds[i].append(bond)
             bonds[j].append(bond.reverse())
+
+        if self._use_cluster_distances():
+            self._add_cluster_distances(bonds)
 
         for j, jbonds in enumerate(bonds):
             linear = []
@@ -4617,7 +4646,7 @@ class Internals(BaseInternals):
     def _bond_neighbor_list(self):
         """Build per-atom bond neighbors with ncvecs pointing away from center."""
         neighbors = [[] for _ in range(self.natoms)]
-        for bond in self.internals['bonds']:
+        for bond in self._connectivity_bonds():
             i, j = bond.indices
             if i < self.natoms:
                 neighbors[i].append((int(j), bond.kwargs['ncvecs'][0]))
@@ -4873,11 +4902,11 @@ class Internals(BaseInternals):
             _angle_value_batched(angle_pos, tvecs['angles_padded'])
         )
         angle_vals = angle_vals_padded[:angles.n_actual]
-        # Give existing bends up to five degrees of hysteresis so a small
-        # motion across the construction threshold does not trigger repeated
-        # rebuilds. Retain a nonzero guard for small custom tolerances.
-        slack = min(np.deg2rad(5.), self.atol / 3.)
-        bad_atol = self.atol - slack
+        bad_atol = self.atol
+        if self._use_cluster_distances():
+            # A small motion can change the entire weld tree on rebuild.
+            # Give these bends some hysteresis, retaining a nonzero guard.
+            bad_atol -= min(np.deg2rad(5.), self.atol / 3.)
         bad_mask = ~((bad_atol < angle_vals)
                      & (angle_vals < np.pi - bad_atol))
         return [self.internals['angles'][idx] for idx in np.where(bad_mask)[0]]
@@ -5007,11 +5036,10 @@ class Internals(BaseInternals):
         return h0 * units.Hartree
 
     def guess_hessian(self, h0cart=70.) -> np.ndarray:
-        # Bond count per atom (molecular topology) feeds the dihedral
-        # curvature heuristic; count over all bonds, independent of which
-        # coordinates are currently active.
+        # The dihedral curvature heuristic uses the coordination number
+        # independently of which coordinates are currently active.
         nbonds = np.zeros(len(self.all_atoms), dtype=np.int32)
-        for bond in self.internals['bonds']:
+        for bond in self._connectivity_bonds():
             i, j = bond.indices
             nbonds[i] += 1
             nbonds[j] += 1
