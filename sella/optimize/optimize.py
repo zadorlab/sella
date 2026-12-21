@@ -217,6 +217,16 @@ class Sella(Optimizer):
             **kwargs
         )
 
+        # Warn once at construction, not on internal-coordinate rebuilds.
+        if (order > 0 and self.internal and len(atoms) > 2
+                and not atoms.pbc.any() and self.pes.int._all_bonds_welded):
+            warnings.warn(
+                "No covalent bonds were detected. For saddle searches on "
+                "weakly bound atomic clusters, consider Cartesian coordinates "
+                "(internal=False).",
+                stacklevel=2,
+            )
+
         if rs is None:
             rs = 'mis' if internal else 'ras'
         self.rs = get_restricted_step(rs)

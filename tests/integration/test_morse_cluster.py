@@ -1,3 +1,5 @@
+import warnings
+
 import pytest
 import numpy as np
 
@@ -6,6 +8,24 @@ from ase.calculators.morse import MorsePotential
 from ase.units import kB
 
 from sella import Sella, Constraints
+
+
+def test_unbonded_cluster_saddle_warning():
+    atoms = Atoms("Xe4", positions=[
+        [0., 0., 0.], [5., 0., 0.], [0., 5., 0.], [0., 0., 5.],
+    ])
+    with pytest.warns(UserWarning, match="internal=False"):
+        opt = Sella(atoms, order=1, internal=True, logfile=None)
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="No covalent bonds")
+        opt._rebuild_after_bad_internals()
+        Sella(atoms, order=0, internal=True, logfile=None)
+        Sella(atoms, order=1, internal=False, logfile=None)
+        Sella(atoms, order=1, internal=True, allow_fragments=True,
+              logfile=None)
+        atoms.positions[1, 0] = 3.
+        Sella(atoms, order=1, internal=True, logfile=None)
 
 
 @pytest.mark.parametrize(

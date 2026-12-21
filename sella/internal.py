@@ -3751,6 +3751,7 @@ class Internals(BaseInternals):
         self._weld_augment = True
         self._weld_tol = 0.15    # add contacts within 15% of an interface min
         self._weld_gate = 1.4    # ... and <= 1.4 x sum(covalent radii)
+        self._all_bonds_welded = False
         self.forbidden = {key: [] for key in self._names}
         if cons is None:
             cons = Constraints(self.atoms, self.dummies, self.dinds)
@@ -3817,6 +3818,7 @@ class Internals(BaseInternals):
             new.fragment_atom_groups = [
                 g.copy() for g in self.fragment_atom_groups
             ]
+        new._all_bonds_welded = self._all_bonds_welded
         new._invalidate_structure()
         return new
 
@@ -4452,6 +4454,7 @@ class Internals(BaseInternals):
                 # (which manufactures stretched/transannular bonds). This single
                 # pass connects every component.
                 candidates = self._mst_welding_bonds(labels)
+                self._all_bonds_welded = not self.internals['bonds']
                 weld_pass = True
 
             self._add_bond_candidates(candidates, nbonds, c10y, max_bonds)
