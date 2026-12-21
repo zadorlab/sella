@@ -992,6 +992,36 @@ class TestCellConstraints:
 class TestRefineInitialHessian:
     """Test the refine_initial_hessian option for cell optimization."""
 
+    @pytest.mark.parametrize("probe", ["hvp", "cell", "cartesian"])
+    def test_failed_probe_restores_geometry(self, monkeypatch, probe):
+        atoms = molecule("CO2")
+        atoms.center(vacuum=3)
+        atoms.pbc = True
+        atoms.calc = LennardJones()
+        pes = CellInternalPES(atoms, Internals(atoms))
+        assert len(pes.dummies) == 1
+        pes.save()
+        outer = pes.savepoint
+        positions = atoms.positions.copy()
+        dummies = pes.dummies.positions.copy()
+        cell = atoms.cell.array.copy()
+
+        def fail():
+            raise RuntimeError("failed force evaluation")
+
+        monkeypatch.setattr(pes, "_get_forces_raw", fail)
+        with pytest.raises(RuntimeError, match="failed force evaluation"):
+            if probe == "hvp":
+                pes._calc_eg(pes.get_x() + 1e-4)
+            elif probe == "cell":
+                pes._compute_cell_hessian_columns(1e-4)
+            else:
+                pes._fd_cartesian_hessian(1e-4)
+        assert pes.savepoint is outer
+        np.testing.assert_array_equal(atoms.positions, positions)
+        np.testing.assert_array_equal(pes.dummies.positions, dummies)
+        np.testing.assert_array_equal(atoms.cell.array, cell)
+
     def test_refine_hessian_produces_nonzero_coupling(self):
         """Test that refine_initial_hessian produces non-zero coupling blocks."""
         atoms = bulk('Cu', 'fcc', a=3.6)
@@ -1015,6 +1045,54 @@ class TestRefineInitialHessian:
         # Cell-cell block should not be exactly 70*I (it was computed via FD)
         # Note: it might still be close to diagonal for simple systems
         assert H_cell.shape == (pes_refined.n_cell_dof, pes_refined.n_cell_dof)
+
+    @staticmethod
+    def _water_dimer():
+        atoms = molecule("H2O") + molecule("H2O")
+        atoms.positions[3:] += [2.6, 0.2, 0]
+        atoms.center(vacuum=3)
+        atoms.pbc = True
+        atoms.calc = LennardJones()
+        return atoms
+
+    @pytest.mark.parametrize("level", [2, 3])
+    def test_saved_fragment_hessian_includes_refinements(self, level, tmp_path):
+        atoms = self._water_dimer()
+        path = tmp_path / "hessian.npy"
+        opt = Sella(
+            atoms, order=0, internal=True, optimize_cell=True,
+            allow_fragments=True, refine_initial_hessian=level,
+            save_hessian=path, logfile=None,
+        )
+        assert len(opt.pes._get_tric_indices()) == 12
+        n_probes = 12 if level == 2 else opt.pes.n_internal
+        assert opt.pes.neval == 2 * (opt.pes.n_cell_dof + n_probes)
+        initial = opt.pes.H.asarray().copy()
+        np.testing.assert_array_equal(np.load(path), initial)
+
+        # Rebuilding stale internals must neither repeat the initial probes
+        # nor replace the user's saved matrix with the new guess.
+        opt._rebuild_after_bad_internals()
+        assert opt.pes.initial_hessian_refinement_level == 0
+        assert opt.pes.neval == 0
+        np.testing.assert_array_equal(np.load(path), initial)
+
+    def test_full_internal_refinement_reuses_fragment_probes(self):
+        atoms = self._water_dimer()
+        pes = CellInternalPES(
+            atoms, Internals(atoms, allow_fragments=True),
+            refine_initial_hessian=2,
+        )
+        tric = pes._get_tric_indices()
+        n = pes.n_internal
+        coupling = pes.H.asarray()[n:, tric].copy()
+        assert np.linalg.norm(coupling) > 0
+        assert pes.neval == 2 * (pes.n_cell_dof + len(tric))
+        before = pes.neval
+        pes.refine_hessian(3)
+        assert pes.neval - before == 2 * pes.dim
+        assert_allclose(pes.H.asarray()[n:, tric], coupling, atol=1e-10)
+        assert_allclose(pes.H.asarray()[tric, n:], coupling.T, atol=1e-10)
 
     def test_refine_hessian_vs_default_different(self):
         """Test that refined Hessian differs from default."""
@@ -1067,6 +1145,22 @@ class TestRefineInitialHessian:
         # Cell-cell block should exist
         H_cell = H[n_cart:, n_cart:]
         assert H_cell.shape == (pes.n_cell_dof, pes.n_cell_dof)
+
+    def test_level3_cartesian_cell_includes_atomic_block(self):
+        atoms = Atoms("Ar2", positions=[[0, 0, 0], [1.5, 0, 0]],
+                      cell=[8, 8, 8], pbc=True, calculator=LennardJones())
+        pes = CellCartesianPES(atoms, refine_initial_hessian=3)
+        assert pes.neval == 2 * pes.dim
+        # Lennard-Jones pair curvature along the bond.
+        curvature = 24 * (26 / 1.5**14 - 7 / 1.5**8)
+        assert_allclose(pes.H.asarray()[0, 0], curvature, rtol=1e-6)
+        assert_allclose(pes.H.asarray()[0, 3], -curvature, rtol=1e-6)
+
+        atoms.positions[1, 0] = 1.4
+        pes.refine_hessian(3)
+        assert pes.neval == 4 * pes.dim
+        curvature = 24 * (26 / 1.4**14 - 7 / 1.4**8)
+        assert_allclose(pes.H.asarray()[0, 0], curvature, rtol=1e-6)
 
     def test_refine_hessian_via_sella_api(self):
         """Test refine_initial_hessian through Sella API."""

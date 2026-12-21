@@ -124,12 +124,14 @@ class Sella(Optimizer):
         refine_initial_hessian : bool or int, optional
             Level of Hessian refinement via finite differences:
             - False or 0: No refinement (default)
-            - -1: Forward differences for cell blocks (n_cell_dof force calls)
+            - -1: Forward differences for cell blocks (1 + n_cell_dof force calls)
             - True or 1: Central differences for cell blocks (2 * n_cell_dof force calls)
             - 2: Also refine internal-coordinate translation/rotation blocks
               when TRICs are present (adds 2 * n_tric force calls)
-            - 3: Build the complete Cartesian Hessian (6N force calls) and,
-              when using internals, transform it to the internal basis
+            - 3: Without cell optimization, build the Cartesian Hessian
+              (6N force calls) and transform it if using internals. With
+              cell optimization, probe every coordinate, including the
+              free cell parameters, twice in the chosen coordinate basis.
             Levels 1 and 2 are no-ops when their coordinate types are absent.
         hessian_delta : float, optional
             Finite-difference displacement used for Hessian refinement.
@@ -625,12 +627,11 @@ class Sella(Optimizer):
     def log(self, forces=None):
         if self.logfile is None:
             return
+        # ASE can log a new geometry before asking whether it converged.
+        # Reuse the cached PES gradient, but evaluate this geometry's metrics.
+        self.converged()
         if self.optimize_cell:
-            result = self._last_converged
-            if result is None or len(result) != 4:
-                fmax = self.fmax if self.fmax is not None else 0.05
-                result = self.pes.converged(fmax, smax=self.smax)
-            _, fmax, cmax, smax_actual = result
+            _, fmax, cmax, smax_actual = self._last_converged
             e = self.pes.get_f()
             traj_id = self.pes.curr.get('traj_id')
             T = strftime("%H:%M:%S", localtime())
@@ -654,10 +655,7 @@ class Sella(Optimizer):
                 line += " {:>7d}".format(traj_id)
             self.logfile.write(line + "\n")
         else:
-            result = self._last_converged
-            if result is None or len(result) != 3:
-                result = self.pes.converged(self.fmax)
-            _, fmax, cmax = result
+            _, fmax, cmax = self._last_converged
             e = self.pes.get_f()
             traj_id = self.pes.curr.get('traj_id')
             T = strftime("%H:%M:%S", localtime())
