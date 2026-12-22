@@ -856,11 +856,11 @@ class PES:
         return self.curr['Ucons']
 
     def diag(self, gamma=0.1, threepoint=False, maxiter=None, progress=None,
-             require_negative=False):
+             require_negative=False, search_basis=None):
         if self.curr['f'] is None:
             self._update(feval=True)
 
-        Ufree = self.get_Ufree()
+        Ufree = self.get_Ufree() if search_basis is None else search_basis
         nfree = Ufree.shape[1]
 
         # If there are no free DOF, there's nothing to diagonalize
@@ -877,6 +877,10 @@ class PES:
         # Determine initial guess vector
         if P_is_none or self.first_diag:
             v0 = self.v0 if self.v0 is not None else self.get_g() @ Ufree
+            if search_basis is not None and self.v0 is not None:
+                # v0 uses the original free-coordinate basis. Express it
+                # in the smaller search space after removing rigid modes.
+                v0 = Ufree.T @ (self.get_Ufree() @ self.v0)
             # If v0 is near-zero, let rayleigh_ritz choose its own initial guess
             if v0 is not None and np.linalg.norm(v0) < 1e-12:
                 v0 = None

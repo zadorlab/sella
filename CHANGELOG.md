@@ -4,9 +4,10 @@
 
 ### Fixed
 
-* IRC now searches for a negative mode before taking its first step.
+* IRC now requires a negative mode in the free vibrational subspace
+  before taking its first step.
   If none is found, the default search can use one force evaluation per
-  free coordinate before raising an error. Set `maxiter` in `peskwargs`
+  free vibrational direction before raising an error. Set `maxiter` in `peskwargs`
   to limit the iterative search.
 * With `optimize_cell=True` and `internal=False`, `refine_initial_hessian=3`
   now refines the atomic Hessian as well, adding 6N force evaluations for

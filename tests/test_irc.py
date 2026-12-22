@@ -6,6 +6,7 @@ from ase.build import add_adsorbate, fcc100, molecule
 from ase.calculators.calculator import Calculator, all_changes
 from ase.calculators.emt import EMT
 from ase.calculators.lj import LennardJones
+from ase.calculators.singlepoint import SinglePointCalculator
 from ase.constraints import FixAtoms
 
 from sella import Constraints, IRC, Sella
@@ -287,3 +288,55 @@ def test_irc_initial_sign_unchanged_without_constraints():
     first_nonzero = np.nonzero(v0ts)[0][0]
     assert abs(v0ts[first_nonzero]) > 1e-3 * np.abs(v0ts).max()
     assert v0ts[first_nonzero] > 0
+
+
+@pytest.mark.parametrize("free_curvature", [1., -1.])
+def test_initial_direction_ignores_frozen_instability(free_curvature):
+    atoms = Atoms("H2", positions=[[0., 0., 0.], [1., 0., 0.]],
+                  constraint=FixAtoms([0]))
+    atoms.calc = SinglePointCalculator(atoms, energy=0., forces=np.zeros((2, 3)))
+    H = np.diag([-10., 1., 1., free_curvature, 1., 1.])
+    irc = IRC(atoms, hessian_function=lambda _: H, logfile=None)
+    if free_curvature > 0:
+        with pytest.raises(RuntimeError, match="negative"):
+            irc.irun(steps=1)
+    else:
+        irc.irun(steps=1)
+        np.testing.assert_allclose(irc.v0ts[:3], 0., atol=1e-12)
+        assert irc.v0ts[3] > 0.
+
+
+@pytest.mark.parametrize("supplied", [False, True])
+def test_initial_mode_excludes_rigid_motion_at_lj_minimum(supplied):
+    d = 2**(1 / 6)
+    atoms = Atoms("Ar2", positions=[[0., 0., 0.], [d, 0., 0.]],
+                  calculator=LennardJones())
+    stretch = np.array([-1., 0., 0., 1., 0., 0.])
+    H = 72 / d**2 * np.outer(stretch, stretch) - 1e-10 * np.eye(6)
+    irc = IRC(atoms, gamma=0., logfile=None,
+              hessian_function=(lambda _: H) if supplied else None)
+    with pytest.raises(RuntimeError, match="negative"):
+        irc.irun(steps=1)
+
+
+def test_unequal_masses_preserve_center_of_mass():
+    atoms = Atoms("HF", positions=[[0., 0., 0.], [1., 0., 0.]])
+    atoms.calc = SinglePointCalculator(atoms, energy=0., forces=np.zeros((2, 3)))
+    stretch = np.array([-1., 0., 0., 1., 0., 0.])
+    H = -np.outer(stretch, stretch)
+    irc = IRC(atoms, hessian_function=lambda _: H, logfile=None)
+    irc.irun(steps=1)
+    v = irc.v0ts.reshape(-1, 3)
+    np.testing.assert_allclose(atoms.get_masses() @ v, 0., atol=1e-12)
+    assert np.linalg.norm(irc.sqrtm * irc.v0ts) == pytest.approx(irc.dx)
+
+
+def test_initial_guess_projected_from_free_coordinates():
+    atoms = Atoms("Ar2", positions=[[0., 0., 0.], [1.5, 0., 0.]],
+                  constraint=FixAtoms([0]), calculator=LennardJones())
+    # A purely transverse guess is an allowed rotation around the fixed
+    # atom. The eigensolver must still find the unstable stretch.
+    irc = IRC(atoms, v0=np.array([0., 1., 0.]), logfile=None)
+    irc.irun(steps=1)
+    np.testing.assert_allclose(irc.v0ts[:3], 0., atol=1e-12)
+    assert irc.v0ts[3] > 0.
