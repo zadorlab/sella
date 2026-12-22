@@ -1077,6 +1077,60 @@ class TestRefineInitialHessian:
         assert opt.pes.neval == 0
         np.testing.assert_array_equal(np.load(path), initial)
 
+    @pytest.mark.parametrize("internal", [False, True])
+    @pytest.mark.parametrize("masked", [False, True])
+    def test_reload_full_cell_hessian(self, internal, masked, tmp_path):
+        if internal:
+            atoms = self._water_dimer()
+        else:
+            # Fixed Cartesian positions only couple to the cell through
+            # periodic images. Break the crystal symmetry to exercise this.
+            atoms = bulk("Cu", "fcc", a=3.6, cubic=True)
+            atoms.rattle(stdev=0.02, seed=13)
+            atoms.calc = EMT()
+        path = tmp_path / "hessian.npy"
+        opts = dict(order=0, internal=internal, optimize_cell=True,
+                    allow_fragments=internal, logfile=None,
+                    cell_mask=np.eye(3, dtype=bool) if masked else None)
+        first = Sella(atoms, **opts, save_hessian=path, refine_initial_hessian=1)
+        saved = np.load(path, mmap_mode="r")
+        n = first.pes.n_coords
+        assert np.linalg.norm(saved[:n, n:]) > 0
+        reloaded = Sella(atoms, **opts, H0=saved)
+        assert reloaded.pes.neval == 0
+        np.testing.assert_array_equal(reloaded.pes.H.asarray(), saved)
+        assert not np.shares_memory(reloaded.pes.H.asarray(), saved)
+
+        # Refining just the cell must not touch the caller's array.
+        new = saved.copy()
+        new[:n, :n] *= 2
+        new[n:, :] = new[:, n:] = 0
+        new.flags.writeable = False
+        refined = Sella(atoms, **opts, H0=new, refine_initial_hessian=1)
+        assert refined.pes.neval == 2 * refined.pes.n_cell_dof
+        np.testing.assert_array_equal(refined.pes.H.asarray()[:n, :n],
+                                      new[:n, :n])
+        np.testing.assert_allclose(refined.pes.H.asarray()[:, n:], saved[:, n:])
+        assert not np.any(new[:, n:])
+        if internal:
+            reloaded._rebuild_after_bad_internals()
+            assert reloaded.pes.neval == 0
+            assert not np.any(reloaded.pes.H.asarray()[:n, n:])
+
+    @pytest.mark.parametrize("internal", [False, True])
+    def test_cell_hessian_input_shapes(self, internal):
+        atoms = self._water_dimer()
+        opts = dict(order=0, internal=internal, optimize_cell=True, logfile=None)
+        pes = Sella(atoms, **opts).pes
+        n = pes.n_coords
+        for H0 in (2., 2. * np.eye(n)):
+            H = Sella(atoms, **opts, H0=H0).pes.H.asarray()
+            expected = np.eye(pes.dim)
+            expected[:n, :n] *= 2.
+            np.testing.assert_array_equal(H, expected)
+        with pytest.raises(ValueError, match="H0 has shape"):
+            Sella(atoms, **opts, H0=np.eye(pes.dim - 1))
+
     def test_full_internal_refinement_reuses_fragment_probes(self):
         atoms = self._water_dimer()
         pes = CellInternalPES(

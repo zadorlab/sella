@@ -496,7 +496,7 @@ class PES:
         if H0 is None:
             self.set_H(None, initialized=False)
         else:
-            self.set_H(H0, initialized=True)
+            self._set_initial_hessian(H0)
 
         self.savepoint = dict(apos=None, dpos=None)
         self.first_diag = True
@@ -657,6 +657,10 @@ class PES:
     # Hessian getter/setter
     def get_H(self):
         return self.H
+
+    def _set_initial_hessian(self, H0):
+        """Install the initial Hessian in the current coordinate basis."""
+        self.set_H(H0, initialized=True)
 
     def set_H(self, target, *args, **kwargs):
         self.H = ApproximateHessian(
@@ -1049,7 +1053,7 @@ class InternalPES(PES):
             H0 = P @ self.int.guess_hessian() @ P
             self.set_H(H0, initialized=False)
         else:
-            self.set_H(H0, initialized=True)
+            self._set_initial_hessian(H0)
 
         # Flag used to indicate that new internal coordinates are required
         self.bad_int = None
@@ -2406,24 +2410,38 @@ class _CellPESMixin:
         self.set_H(H, initialized=True)
         logger.info("Hessian re-refined at level %d", refine_level)
 
-    def _init_cell_hessian(self, H_old, refine_initial_hessian, hessian_delta,
-                           save_hessian, H_coords_default):
-        """Refine all requested blocks before saving the initial Hessian.
+    def _set_initial_hessian(self, H0):
+        """The parent constructor only knows the non-cell dimension."""
+        if not np.isscalar(H0):
+            H0 = np.asarray(H0, dtype=np.float64)
+            n = self.dim
+            full = n + self.n_cell_dof
+            if H0.shape not in ((n, n), (full, full)):
+                raise ValueError(
+                    f"H0 has shape {H0.shape}, expected {(n, n)} "
+                    f"or {(full, full)} including cell coordinates"
+                )
+            H0 = H0[:n, :n]
+        super()._set_initial_hessian(H0)
 
-        H_coords_default is used when H_old is None (caller-specific guess).
-        """
-        H0_full = np.zeros((self.dim, self.dim))
+    def _init_cell_hessian(self, H0, refine_initial_hessian, hessian_delta,
+                           save_hessian):
+        """Assemble or reload the full matrix, then refine requested blocks."""
         n = self.n_coords
-        if H_old is not None:
-            H0_full[:n, :n] = H_old
+        if np.shape(H0) == (self.dim, self.dim):
+            # Preserve the coupling and cell blocks, even for read-only input.
+            H0_full = np.array(H0, dtype=np.float64, copy=True)
         else:
-            H0_full[:n, :n] = H_coords_default
+            H0_full = np.eye(self.dim)
+            # InternalPES already built its projected guess. Cartesian
+            # coordinates default to a curvature of 70 when H0 is absent.
+            if self.H.B is None:
+                H0_full[:n, :n] *= 70.
+            else:
+                H0_full[:n, :n] = self.H.B
 
         refine_level = self._coerce_refine_level(refine_initial_hessian)
-
-        if refine_level == 0:
-            H0_full[n:, n:] = np.eye(self.n_cell_dof)
-        else:
+        if refine_level != 0:
             self._refine_hessian_blocks(H0_full, refine_level, hessian_delta)
 
         if save_hessian is not None:
@@ -2682,17 +2700,8 @@ class CellInternalPES(_CellPESMixin, InternalPES):
         self._cell_basis_cache = _LRU2()
         self._initializing = False
 
-        H_old = self.H.B if self.H is not None and self.H.B is not None else None
-        if H_old is None:
-            B = self.int.jacobian()
-            P = _range_space_projector(B)
-            H_coords_default = P @ self.int.guess_hessian() @ P
-        else:
-            H_coords_default = None
-
         H0_full, refine_level = self._init_cell_hessian(
-            H_old, refine_initial_hessian, hessian_delta,
-            save_hessian, H_coords_default,
+            H0, refine_initial_hessian, hessian_delta, save_hessian,
         )
         self.initial_hessian_refinement_level = refine_level
 
@@ -3496,12 +3505,8 @@ class CellCartesianPES(_CellPESMixin, PES):
         self.dim = self.n_cart + self.n_cell_dof
         self._initializing = False
 
-        H_old = self.H.B if self.H is not None and self.H.B is not None else None
-        H_coords_default = 70.0 * np.eye(self.n_cart) if H_old is None else None
-
         H0_full, refine_level = self._init_cell_hessian(
-            H_old, refine_initial_hessian, hessian_delta,
-            save_hessian, H_coords_default,
+            H0, refine_initial_hessian, hessian_delta, save_hessian,
         )
         self.initial_hessian_refinement_level = refine_level
         self.set_H(H0_full, initialized=(refine_level == 0))
