@@ -70,11 +70,13 @@ def test_bad_angles_use_current_dummy_positions():
     assert internal.check_for_bad_internals()["angles"]
 
 
-def test_bad_rotation_uses_current_positions():
+@pytest.mark.parametrize("with_angles", [False, True])
+def test_bad_rotation_uses_current_positions(with_angles):
     atoms = molecule("CH4")
     internal = Internals(atoms)
     internal.find_all_bonds()
-    internal.find_all_angles()
+    if with_angles:
+        internal.find_all_angles()
     internal.add_rotation()
     internal.jacobian()  # Cache the rotation eigenvalues.
     assert internal.check_for_bad_internals() is None

@@ -4963,7 +4963,7 @@ class Internals(BaseInternals):
         bad = {'bonds': [], 'angles': []}
 
         angles = self.internals['angles']
-        if not angles:
+        if not angles and not self.internals['rotations']:
             return None
 
         # Callers can change positions directly between checks. Both the
