@@ -118,3 +118,13 @@ def test_constrained_endpoint_uses_lagrangian_curvature():
     assert irc.pes.converged(irc.fmax)[0]
     assert irc._vibrational_basis().shape == (9, 2)
     assert not irc.converged()
+
+
+def test_mass_orthogonal_basis_preserves_allowed_stretch():
+    atoms = Atoms("HF", positions=[[0., 0., 0.], [1., 0., 0.]])
+    irc = IRC(atoms, logfile=None)
+    basis = irc._vibrational_basis(mass_weighted=True)
+    assert basis.shape == (6, 1)
+    np.testing.assert_allclose(
+        atoms.get_masses() @ basis.reshape(2, 3), 0., atol=1e-12
+    )

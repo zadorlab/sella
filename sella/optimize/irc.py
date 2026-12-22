@@ -130,6 +130,45 @@ class IRC(Optimizer):
             pass
         return converged
 
+    def _vibrational_basis(self, mass_weighted=False):
+        """Return Cartesian directions orthogonal to allowed rigid motions.
+
+        Use mass orthogonality for the initial IRC displacement.
+        Curvature signs at an endpoint need only the Euclidean basis.
+        """
+        if len(self.atoms) == 1:
+            # Single-particle model potentials have no internal vibrations.
+            return self.pes.get_Ufree()
+        normals = self.pes.get_Ucons()
+        if self.atoms.pbc.any():
+            # Rotating the atoms relative to a fixed cell can change E.
+            n = len(self.atoms)
+            rigid = np.tile(np.eye(3), (n, 1)) / np.sqrt(n)
+        else:
+            rigid = _rigid_motion_nullspace(self.atoms.positions)
+
+        if normals.shape[1]:
+            # Only remove rigid motions that satisfy the constraints.
+            # Projecting a translation onto the free atoms, for example,
+            # could remove a bond stretch relative to a frozen atom.
+            overlap = normals.T @ rigid
+            # Keep the complete right basis without constructing a large
+            # square left basis when there are many constraints.
+            _, s, vt = np.linalg.svd(
+                overlap, full_matrices=overlap.shape[0] < overlap.shape[1]
+            )
+            # Both bases are orthonormal, so use an absolute rank cutoff
+            # even when every overlap is roundoff.
+            rigid = rigid @ vt[np.count_nonzero(s > 1e-10):].T
+        if not rigid.shape[1]:
+            return self.pes.get_Ufree()
+        if mass_weighted:
+            # In Cartesian variables u, remove rigid modes r by u.T M r = 0.
+            rigid = self.sqrtm[:, None] ** 2 * rigid
+        excluded = np.column_stack((normals, rigid))
+        Q, _ = np.linalg.qr(excluded, mode='complete')
+        return Q[:, excluded.shape[1]:]
+
     def step(self):
         if self.first:
             self.pes.kick(self.d1)
@@ -174,38 +213,6 @@ class IRC(Optimizer):
                 raise IRCInnerLoopConvergenceFailure
 
         self.d1 *= 0.
-
-    def _vibrational_basis(self):
-        """Return free directions orthogonal to allowed rigid motions."""
-        if len(self.atoms) == 1:
-            # Single-particle model potentials have no internal vibrations.
-            return self.pes.get_Ufree()
-        normals = self.pes.get_Ucons()
-        if self.atoms.pbc.any():
-            # Rotating the atoms relative to a fixed cell can change E.
-            n = len(self.atoms)
-            rigid = np.tile(np.eye(3), (n, 1)) / np.sqrt(n)
-        else:
-            rigid = _rigid_motion_nullspace(self.atoms.positions)
-
-        if normals.shape[1]:
-            # Only remove rigid motions that satisfy the constraints.
-            # Projecting a translation onto the free atoms, for example,
-            # could remove a bond stretch relative to a frozen atom.
-            overlap = normals.T @ rigid
-            # Keep the complete right basis without constructing a large
-            # square left basis when there are many constraints.
-            _, s, vt = np.linalg.svd(
-                overlap, full_matrices=overlap.shape[0] < overlap.shape[1]
-            )
-            # Both bases are orthonormal, so use an absolute rank cutoff
-            # even when every overlap is roundoff.
-            rigid = rigid @ vt[np.count_nonzero(s > 1e-10):].T
-        if not rigid.shape[1]:
-            return self.pes.get_Ufree()
-        excluded = np.column_stack((normals, rigid))
-        Q, _ = np.linalg.qr(excluded, mode='complete')
-        return Q[:, excluded.shape[1]:]
 
     def converged(self, forces=None):
         """Require small forces and positive vibrational curvature."""
