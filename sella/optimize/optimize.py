@@ -13,7 +13,9 @@ from ase.io.trajectory import Trajectory
 
 from .restricted_step import get_restricted_step, MaxInternalStep, \
     RestrictedAtomicStep
-from sella.peswrapper import PES, InternalPES, CellInternalPES, CellCartesianPES
+from sella.peswrapper import (
+    PES, InternalPES, CellInternalPES, CellCartesianPES, GeometryUpdateError,
+)
 from sella.internal import Internals, Constraints
 from sella._threads import configure_compute
 from sella._ase_compat import disable_logfile_if_none, flush_logfile
@@ -253,6 +255,7 @@ class Sella(Optimizer):
                       if hessian_progress else None),
         )
         self.rho = 1.
+        self.max_geometry_update_retries = 5
 
         if self.ord != 0 and not self.eig:
             warnings.warn("Saddle point optimizations with eig=False will "
@@ -463,12 +466,11 @@ class Sella(Optimizer):
         self._ensure_initialized()
         self.pes.cons.disable_satisfied_inequalities()
         self.pes._update_basis()
-        self.pes.save()
-        x0 = self.pes.get_x()
 
         rs_kwargs = self._cell_rs_kwargs()
         if self.pes.cons.has_inequalities():
-            return self._valid_inequality_step(x0, rs_kwargs)
+            self.pes.save()
+            return self._valid_inequality_step(self.pes.get_x(), rs_kwargs)
         return self._restricted_step(rs_kwargs)
 
     def _should_diagonalize(self):
@@ -599,11 +601,38 @@ class Sella(Optimizer):
             self.rho = 1.
 
     def step(self):
-        s, smag = self._predict_step()
-        ev = self._should_diagonalize()
-        self._record_diagonalization(ev)
-        rho = self.pes.kick(s, ev, **self.diagkwargs)
+        retries = 0
+        while True:
+            if self.internal:
+                # A trial step or Hessian probe may replace the PES savepoint.
+                self.pes.save()
+                start = self.pes.savepoint
+            try:
+                s, smag = self._predict_step()
+                ev = self._should_diagonalize()
+                rho = self.pes.kick(s, ev, **self.diagkwargs)
+                break
+            except GeometryUpdateError as err:
+                if not self.internal:
+                    raise
+                self.pes.savepoint = start
+                self.pes.restore()
+                if retries >= self.max_geometry_update_retries:
+                    raise
+                # Coordinates built at an earlier geometry can become
+                # ill-conditioned. Retry from the last good point without
+                # reporting a failed update as a completed optimizer step.
+                retries += 1
+                logger.warning(
+                    "%s Rebuilding internal coordinates and reducing the "
+                    "trust radius (retry %d/%d).",
+                    err, retries, self.max_geometry_update_retries,
+                )
+                self._rebuild_after_bad_internals()
+                self.delta = max(self.delta * 0.5, self.delta_min)
+                self.delta_cell = max(self.delta_cell * 0.5, self.delta_min)
 
+        self._record_diagonalization(ev)
         if self._maybe_rebuild_bad_internals():
             return
 
