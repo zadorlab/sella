@@ -4,7 +4,7 @@ import numpy as np
 import inspect
 
 from sella.peswrapper import PES, InternalPES
-from .stepper import get_stepper, BaseStepper, NaiveStepper
+from .stepper import get_stepper, BaseStepper, NaiveStepper, UnboundedStepError
 
 from sella._constants import _LSTSQ_RCOND
 
@@ -129,10 +129,17 @@ class BaseRestrictedStep:
     def get_s(self):
         alpha = self.stepper.alpha0
 
-        s, val, dval = self.eval(alpha)
-        if val < self.delta:
-            assert val >= 0.
-            return s, val
+        try:
+            s, val, dval = self.eval(alpha)
+        except UnboundedStepError:
+            # The zero-shift limit exceeds every finite radius. Start the
+            # boundary search at the usual first trial on (0, infinity).
+            alpha = 1.
+            s, val, dval = self.eval(alpha)
+        else:
+            if val < self.delta:
+                assert val >= 0.
+                return s, val
         err = val - self.delta
 
         lower = self.stepper.alphamin

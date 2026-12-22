@@ -82,6 +82,10 @@ class NaiveStepper(BaseStepper):
         return alpha * self.dx, self.dx
 
 
+class UnboundedStepError(ArithmeticError):
+    """A nonzero force along a flat mode requires a positive shift."""
+
+
 class QuasiNewton(BaseStepper):
     alpha0 = 0.
     alphamin = 0.
@@ -114,8 +118,19 @@ class QuasiNewton(BaseStepper):
         self.ones = np.ones_like(self.L)
         self.ones[:self.order] = -1
 
+    def _unforced_flat_modes(self):
+        """At zero shift a force along a flat mode makes the step unbounded."""
+        flat = self.L == 0
+        if np.any(self.Vg[flat]):
+            raise UnboundedStepError
+        return flat
+
     def get_s(self, alpha: float) -> Tuple[np.ndarray, np.ndarray]:
         denom = self.L + alpha * self.ones
+        if alpha == 0:
+            # With no force along a flat mode, its step and derivative
+            # both vanish for every positive shift and in the limit at zero.
+            denom[self._unforced_flat_modes()] = 1.
         sproj = self.Vg / denom
         s = -self.V @ sproj
         dsda = self.V @ (self.ones * sproj / denom)
@@ -131,7 +146,14 @@ class QuasiNewtonIRC(QuasiNewton):
 
     def get_s(self, alpha: float) -> Tuple[np.ndarray, np.ndarray]:
         denom = np.abs(self.L) + alpha
-        sproj = -(self.Vg + alpha * self.Vd1) / denom
+        numer = self.Vg + alpha * self.Vd1
+        if alpha == 0:
+            # In an unforced flat mode the correction is -alpha*d1/alpha
+            # for every positive shift, so its limit is -d1 with zero slope.
+            flat = self._unforced_flat_modes()
+            numer[flat] = self.Vd1[flat]
+            denom[flat] = 1.
+        sproj = -numer / denom
         s = self.V @ sproj
         dsda = -self.V @ ((sproj + self.Vd1) / denom)
         return s, dsda

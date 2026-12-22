@@ -4,6 +4,7 @@ import pytest
 from ase import Atoms
 from ase.build import molecule
 from ase.calculators.lj import LennardJones
+from ase.constraints import FixAtoms
 
 from sella import Sella
 
@@ -75,6 +76,21 @@ def test_level3_refines_nonperiodic_cartesian_hessian(order):
     _assert_refined_optimizer_can_step(
         optimizer, expected_initialization_evals=1
     )
+
+
+def test_level3_cartesian_step_with_noninteracting_atom():
+    atoms = Atoms(
+        "Ar3", positions=[[0, 0, 0], [1.13, 0, 0], [10, 0, 0]],
+        calculator=LennardJones(), constraint=FixAtoms([0]),
+    )
+    # The third atom lies outside the cutoff. Keep its three exactly flat
+    # directions in the Cartesian basis by disabling rotation projection.
+    opt = Sella(atoms, order=0, internal=False, proj_rot=False,
+                refine_initial_hessian=3, logfile=None)
+    with np.errstate(divide="raise", invalid="raise"):
+        assert opt.run(fmax=1e-3, steps=10)
+    assert atoms.get_distance(0, 1) == pytest.approx(2**(1 / 6), abs=2e-5)
+    np.testing.assert_array_equal(atoms.positions[2], [10, 0, 0])
 
 
 @pytest.mark.parametrize("order", [0, 1])
