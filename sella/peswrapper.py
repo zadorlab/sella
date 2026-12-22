@@ -1002,7 +1002,11 @@ class PES:
             ratio = None
 
         self._force_ratio = None
-        if ratio is not None and df_pred < 0:
+        # Only override the trust decision for small energy changes.
+        # A small predicted change alone cannot explain a large uphill jump.
+        energy_window = 1e-3  # eV
+        if (ratio is not None and -energy_window <= df_pred < 0
+                and abs(df_actual) <= energy_window):
             # Trapezoidal work along the step, using the tangents at
             # each endpoint in their respective coordinate systems.
             work = 0.5 * (g0 @ dx_initial + g1 @ dx_final)

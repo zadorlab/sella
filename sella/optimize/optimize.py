@@ -522,9 +522,8 @@ class Sella(Optimizer):
 
         smag_int, smag_cell = self._cell_trust_components(s, smag)
         shrink = rho < 1. / self.rho_dec or rho > self.rho_dec
-        if (shrink and self.ord == 0 and self.internal and not self.optimize_cell
-                and self.delta <= min(10 * self.delta_min, 1e-3)):
-            # Rounding in energy differences can pin small internal steps at
+        if shrink and self.ord == 0 and not self.optimize_cell:
+            # Rounding in energy differences can pin molecular steps at
             # the radius floor. Trust the endpoint forces only if their work
             # agrees with the predicted decrease within the growth window.
             work_ratio = self.pes._force_ratio
