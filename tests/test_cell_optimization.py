@@ -1183,6 +1183,28 @@ class TestRefineInitialHessian:
         H = opt.pes.H.B
         assert H.shape == (opt.pes.dim, opt.pes.dim)
 
+    def test_cell_only_probes_skip_geodesic_but_project_constraints(
+        self, monkeypatch
+    ):
+        atoms = make_water_crystal()
+        atoms.calc = LennardJones()
+        cons = Constraints(atoms)
+        cons.fix_bond((0, 1))
+        pes = CellInternalPES(atoms, Internals(atoms, cons=cons))
+        bond_length = atoms.get_distance(0, 1)
+        pes.get_g()
+
+        def unexpected_rhs(*args):
+            pytest.fail("No internal displacement to integrate")
+
+        monkeypatch.setattr(pes, "_q_ode", unexpected_rhs)
+        target = pes.get_x()
+        target[pes.n_internal + 4] += 0.01
+        _, dx, g = pes.set_x(target)
+        assert_allclose(atoms.get_distance(0, 1), bond_length, atol=1e-7)
+        assert np.linalg.norm(dx[:pes.n_internal]) > 0
+        assert np.linalg.norm(g[:pes.n_internal]) > 0
+
     def test_refine_hessian_force_call_count(self):
         """Test that refinement makes expected number of force calls."""
         atoms = bulk('Cu', 'fcc', a=3.6)
