@@ -8,6 +8,12 @@
   now refines the atomic Hessian as well, adding 6N force evaluations for
   N atoms. Use level 1 to refine only the cell-related blocks.
 
+### Added
+
+* Cell optimizations accept a full saved Hessian via `H0=np.load(path)`.
+  Use the original coordinate basis, cell mask and scaling to preserve the
+  coupling between atomic motion and cell changes.
+
 ## 2.6.0
 
 ### Packaging

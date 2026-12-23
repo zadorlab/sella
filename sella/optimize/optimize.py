@@ -139,7 +139,11 @@ class Sella(Optimizer):
             Finite-difference displacement used for Hessian refinement.
             Default is 1e-4.
         save_hessian : str, optional
-            Path to save the initial Hessian as .npy file for analysis.
+            Path to save the initial Hessian as a .npy file. For cell
+            optimization, pass the full matrix back as ``H0=np.load(path)``
+            to reuse it with the same atom order, coordinate basis, cell
+            mask and cell scaling. Only the matrix shape is validated.
+            Requested refinements still replace the corresponding blocks.
         max_cpu_threads : int, optional
             Cap on CPU threads used by all CPU math (OpenBLAS/LAPACK + torch)
             for this process. Sella is CPU-BLAS bound, so when running several
@@ -228,6 +232,12 @@ class Sella(Optimizer):
                            logfile=logfile, trajectory=None,
                            master=master)
         disable_logfile_if_none(self, logfile)
+
+        # A saved full matrix belongs to the original internal basis.
+        # Do not replay it after rebuilding stale coordinates.
+        if (optimize_cell and self.internal and self.pes.n_cell_dof
+                and np.shape(kwargs.get('H0')) == (self.pes.dim, self.pes.dim)):
+            self.peskwargs.pop('H0')
 
         if delta0 is None:
             delta0 = default['delta0']
