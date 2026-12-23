@@ -104,3 +104,18 @@ def test_cell_log_includes_trajectory_id(tmp_path):
     assert header.split()[-1] == "trjid"
     assert int(rows[0].split()[-1]) == 0
     np.testing.assert_allclose(read(trajectory).cell, atoms.cell)
+
+
+@pytest.mark.parametrize("cell", [False, True])
+def test_logging_does_not_call_custom_convergence(tmp_path, cell):
+    class Custom(Sella):
+        def converged(self, forces=None):
+            raise AssertionError("logging invoked the stopping rule")
+
+    atoms = Atoms("Ar2", positions=[[0, 0, 0], [1.5, 0, 0]],
+                  cell=[8, 8, 8], pbc=cell, calculator=LennardJones())
+    path = tmp_path / "custom.log"
+    opt = Custom(atoms, order=0, optimize_cell=cell, logfile=str(path))
+    opt.log()
+    opt.close()
+    assert "Custom" in path.read_text()
