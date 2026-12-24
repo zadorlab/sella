@@ -500,6 +500,7 @@ class PES:
         self.v0 = v0
 
         self.neval = 0
+        self._force_ratio = None
         self.curr = dict(
             x=None,
             f=None,
@@ -997,7 +998,8 @@ class PES:
         dx_initial, dx_final, g_par = self.set_x(x0 + dx)
 
         df_pred = self.get_df_pred(dx_initial, g0, B0)
-        dg_actual = self.get_g() - g_par
+        g1 = self.get_g()
+        dg_actual = g1 - g_par
         df_actual = self.get_f() - f0
         df_threshold = 1e-14 * max(abs(f0), 1.0)
         if df_pred is not None and abs(df_pred) >= df_threshold:
@@ -1010,6 +1012,16 @@ class PES:
                 )
             ratio = None
 
+        self._force_ratio = None
+        # Only override the trust decision for small energy changes.
+        # A small predicted change alone cannot explain a large uphill jump.
+        energy_window = 1e-3  # eV
+        if (ratio is not None and -energy_window <= df_pred < 0
+                and abs(df_actual) <= energy_window):
+            # Trapezoidal work along the step, using the tangents at
+            # each endpoint in their respective coordinate systems.
+            work = 0.5 * (g0 @ dx_initial + g1 @ dx_final)
+            self._force_ratio = work / df_pred
         self._update_H(dx_final, dg_actual)
 
         if diag:
