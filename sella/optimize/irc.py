@@ -232,11 +232,16 @@ class IRC(Optimizer):
         self.d1 *= 0.
 
     def converged(self, forces=None):
-        if self.first:
+        """Require small forces and positive vibrational curvature."""
+        if self.first or not self.pes.converged(self.fmax)[0]:
             return False
-        evals = self.pes.H.evals
-        return (self.pes.converged(self.fmax)[0]
-                and evals is not None and evals[0] > 0)
+        # The signs of near-zero rigid eigenvalues are numerically arbitrary.
+        basis = self._vibrational_basis()
+        if not basis.shape[1]:
+            # Every allowed motion is rigid.
+            return True
+        evals = self.pes.get_HL_projected(basis).evals
+        return evals is not None and evals[0] > 0
 
     def gradient_converged(self, gradient=None):
         # ASE >= 3.28's Optimizer.irun checks gradient_converged() rather than
