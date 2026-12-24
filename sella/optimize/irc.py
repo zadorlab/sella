@@ -9,7 +9,7 @@ from ase.io.trajectory import Trajectory, TrajectoryWriter
 from ase.optimize.optimize import Optimizer
 
 from sella._ase_compat import disable_logfile_if_none
-from sella.peswrapper import PES
+from sella.peswrapper import PES, _rigid_motion_nullspace
 from .restricted_step import IRCTrustRegion
 from .stepper import QuasiNewtonIRC
 
@@ -82,17 +82,34 @@ class IRC(Optimizer):
         steps: Optional[int] = None,
         direction: str = 'forward',
     ):
+        """Follow one branch from a saddle with a negative Hessian mode.
+
+        The initial iterative diagonalization can explore up to all free
+        vibrational directions if it finds only stable modes. Set
+        ``maxiter`` in ``peskwargs`` to limit the iterative search.
+        If no negative mode is found, raise RuntimeError before stepping.
+        """
         if direction not in ['forward', 'reverse']:
             raise ValueError('direction must be one of "forward" or '
                              '"reverse"!')
 
         if self.v0ts is None:
-            # Initial diagonalization
-            self.pes.kick(0, True, **self.peskwargs)
+            # A stable initial mode can return to the saddle on the first
+            # corrector step and spuriously satisfy the convergence test.
+            basis = self._vibrational_basis(mass_weighted=True)
+            if not basis.shape[1]:
+                raise RuntimeError("No free coordinates to find a negative mode.")
+            self.pes.kick(0, True, require_negative=True, search_basis=basis,
+                          **self.peskwargs)
             self.H0 = self.pes.get_H().asarray().copy()
-            Hw = self.H0 / np.outer(self.sqrtm, self.sqrtm)
-            _, vecs = eigh(Hw)
-            self.v0ts = self.dx * vecs[:, 0] / self.sqrtm
+            restricted = self.pes.get_HL_projected(basis).asarray()
+            weighted = self.sqrtm[:, None] * basis
+            evals, vecs = eigh(restricted, weighted.T @ weighted)
+            if evals[0] >= 0:
+                raise RuntimeError(
+                    "IRC requires a negative mode in the initial Hessian."
+                )
+            self.v0ts = self.dx * (basis @ vecs[:, 0])
 
             # force v0ts to be the direction where the first component
             # whose magnitude is not numerically zero relative to the
@@ -129,6 +146,45 @@ class IRC(Optimizer):
         for converged in self.irun(*args, **kwargs):
             pass
         return converged
+
+    def _vibrational_basis(self, mass_weighted=False):
+        """Return Cartesian directions orthogonal to allowed rigid motions.
+
+        Use mass orthogonality for the initial IRC displacement.
+        Curvature signs at an endpoint need only the Euclidean basis.
+        """
+        if len(self.atoms) == 1:
+            # Single-particle model potentials have no internal vibrations.
+            return self.pes.get_Ufree()
+        normals = self.pes.get_Ucons()
+        if self.atoms.pbc.any():
+            # Rotating the atoms relative to a fixed cell can change E.
+            n = len(self.atoms)
+            rigid = np.tile(np.eye(3), (n, 1)) / np.sqrt(n)
+        else:
+            rigid = _rigid_motion_nullspace(self.atoms.positions)
+
+        if normals.shape[1]:
+            # Only remove rigid motions that satisfy the constraints.
+            # Projecting a translation onto the free atoms, for example,
+            # could remove a bond stretch relative to a frozen atom.
+            overlap = normals.T @ rigid
+            # Keep the complete right basis without constructing a large
+            # square left basis when there are many constraints.
+            _, s, vt = np.linalg.svd(
+                overlap, full_matrices=overlap.shape[0] < overlap.shape[1]
+            )
+            # Both bases are orthonormal, so use an absolute rank cutoff
+            # even when every overlap is roundoff.
+            rigid = rigid @ vt[np.count_nonzero(s > 1e-10):].T
+        if not rigid.shape[1]:
+            return self.pes.get_Ufree()
+        if mass_weighted:
+            # In Cartesian variables u, remove rigid modes r by u.T M r = 0.
+            rigid = self.sqrtm[:, None] ** 2 * rigid
+        excluded = np.column_stack((normals, rigid))
+        Q, _ = np.linalg.qr(excluded, mode='complete')
+        return Q[:, excluded.shape[1]:]
 
     def step(self):
         if self.first:

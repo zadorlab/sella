@@ -130,6 +130,25 @@ def test_flat_operator_escape_uses_only_one_extra_probe():
     assert A.requires_secant_rank_cleanup
 
 
+def test_negative_mode_search_exhausts_flat_subspace_without_repeated_probes():
+    A = _CountingDiagonal(np.zeros(6))
+    lams, V, _ = rayleigh_ritz(A, 0.4, np.eye(6), seek_negative=True)
+
+    assert A.calls == 6
+    np.testing.assert_array_equal(lams, np.zeros(6))
+    np.testing.assert_allclose(V.T @ V, np.eye(6), atol=1e-12)
+
+
+def test_negative_mode_search_continues_past_stable_reference():
+    A = np.diag([2., 3., -0.5])
+    v = np.array([1., 1., 0.])
+    v /= np.linalg.norm(v)
+    lams, _, _ = rayleigh_ritz(
+        A, 0.4, np.eye(3), B=np.eye(3), v0=v, vref=v, seek_negative=True
+    )
+    assert lams[0] == pytest.approx(-0.5)
+
+
 def test_ordinary_expansion_does_not_request_secant_rank_cleanup():
     A = _CountingDiagonal([-2.0, 1.0, 3.0])
 

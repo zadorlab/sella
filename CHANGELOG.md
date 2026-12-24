@@ -4,6 +4,11 @@
 
 ### Fixed
 
+* IRC now requires a negative mode in the free vibrational subspace
+  before taking its first step.
+  If none is found, the default search can use one force evaluation per
+  free vibrational direction before raising an error. Set `maxiter` in `peskwargs`
+  to limit the iterative search.
 * With `optimize_cell=True` and `internal=False`, `refine_initial_hessian=3`
   now refines the atomic Hessian as well, adding 6N force evaluations for
   N atoms. Use level 1 to refine only the cell-related blocks.

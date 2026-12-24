@@ -878,15 +878,20 @@ class PES:
         self._update(False)
         return self.curr['Ucons']
 
-    def diag(self, gamma=0.1, threepoint=False, maxiter=None, progress=None):
+    def diag(self, gamma=0.1, threepoint=False, maxiter=None, progress=None,
+             require_negative=False, search_basis=None):
         if self.curr['f'] is None:
             self._update(feval=True)
 
-        Ufree = self.get_Ufree()
+        Ufree = self.get_Ufree() if search_basis is None else search_basis
         nfree = Ufree.shape[1]
 
         # If there are no free DOF, there's nothing to diagonalize
         if nfree == 0:
+            if require_negative:
+                raise RuntimeError(
+                    "No free coordinates to find a negative mode."
+                )
             return
 
         P = self.get_HL_projected(Ufree)
@@ -895,6 +900,10 @@ class PES:
         # Determine initial guess vector
         if P_is_none or self.first_diag:
             v0 = self.v0 if self.v0 is not None else self.get_g() @ Ufree
+            if search_basis is not None and self.v0 is not None:
+                # v0 uses the original free-coordinate basis. Express it
+                # in the smaller search space after removing rigid modes.
+                v0 = Ufree.T @ (self.get_Ufree() @ self.v0)
             # If v0 is near-zero, let rayleigh_ritz choose its own initial guess
             if v0 is not None and np.linalg.norm(v0) < 1e-12:
                 v0 = None
@@ -921,9 +930,16 @@ class PES:
         )
         Hc = self.get_Hc()
         try:
-            rayleigh_ritz(Hproj - Ufree.T @ Hc @ Ufree, gamma, P, v0=v0,
-                          method=self.eigensolver,
-                          maxiter=maxiter)
+            lams, _, _ = rayleigh_ritz(
+                Hproj - Ufree.T @ Hc @ Ufree, gamma, P, v0=v0,
+                method=self.eigensolver, maxiter=maxiter,
+                seek_negative=require_negative,
+            )
+            if require_negative and lams[0] >= 0:
+                raise RuntimeError(
+                    "No negative Hessian mode found in the free coordinates. "
+                    "Check the starting saddle or increase maxiter if set."
+                )
         except Exception:
             if progress is not None:
                 progress('failed', Hproj.evaluations)

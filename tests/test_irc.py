@@ -6,6 +6,7 @@ from ase.build import add_adsorbate, fcc100, molecule
 from ase.calculators.calculator import Calculator, all_changes
 from ase.calculators.emt import EMT
 from ase.calculators.lj import LennardJones
+from ase.calculators.singlepoint import SinglePointCalculator
 from ase.constraints import FixAtoms
 
 from sella import Constraints, IRC, Sella
@@ -112,6 +113,77 @@ def test_irc_default_peskwargs():
     assert opt.peskwargs == {'gamma': 0.3}
 
 
+class _Quadratic(Calculator):
+    implemented_properties = ['energy', 'forces']
+
+    def __init__(self, curvature):
+        super().__init__()
+        self.curvature = np.asarray(curvature)
+
+    def calculate(self, atoms=None, properties=('energy',),
+                  system_changes=all_changes):
+        super().calculate(atoms, properties, system_changes)
+        x = atoms.positions.ravel()
+        gradient = self.curvature * x
+        self.results = {
+            'energy': 0.5 * (gradient @ x),
+            'forces': -gradient.reshape((-1, 3)),
+        }
+
+
+def test_irc_finds_unstable_mode_after_positive_ritz_convergence():
+    # At gamma=0.4 the starting vector meets the residual tolerance in
+    # the stable xy plane. The unstable direction is along z.
+    atoms = Atoms('H', calculator=_Quadratic([2., 3., -0.5]))
+    irc = IRC(atoms, gamma=0.4, v0=np.array([1., 1., 0.]), logfile=None)
+    ends = []
+    for direction in ('forward', 'reverse'):
+        assert not irc.run(direction=direction, fmax=1e-3, steps=1)
+        assert np.linalg.eigvalsh(irc.H0)[0] == pytest.approx(-0.5)
+        ends.append(atoms.positions[0].copy())
+    assert abs(ends[0][2]) == pytest.approx(irc.dx / irc.sqrtm[2])
+    np.testing.assert_allclose(ends[0], -ends[1], atol=1e-10)
+
+
+@pytest.mark.parametrize('gamma', [0.4, 0.0])
+def test_irc_rejects_minimum_before_displacement(gamma):
+    atoms = Atoms('H', calculator=_Quadratic([2., 3., 4.]))
+    irc = IRC(atoms, gamma=gamma, logfile=None)
+    with pytest.raises(RuntimeError, match="negative"):
+        irc.run(steps=1)
+    assert irc.nsteps == 0
+    assert irc.v0ts is None
+    np.testing.assert_array_equal(atoms.positions, np.zeros((1, 3)))
+
+
+def test_irc_rejects_positive_supplied_hessian():
+    atoms = Atoms('H', calculator=_Quadratic([2., 3., 4.]))
+    irc = IRC(atoms, hessian_function=lambda _: np.diag([2., 3., 4.]),
+              logfile=None)
+    with pytest.raises(RuntimeError, match="negative"):
+        irc.run(steps=1)
+    assert irc.pes.neval == 1
+    assert irc.v0ts is None
+
+
+def test_irc_requires_a_free_direction():
+    atoms = Atoms('H', constraint=FixAtoms([0]),
+                  calculator=_Quadratic([2., 3., -0.5]))
+    irc = IRC(atoms, logfile=None)
+    with pytest.raises(RuntimeError, match="No free coordinates"):
+        irc.run(steps=1)
+    assert irc.v0ts is None
+
+
+def test_irc_respects_initial_eigensolver_limit():
+    atoms = Atoms('H', calculator=_Quadratic([2., 3., -0.5]))
+    irc = IRC(atoms, peskwargs={'gamma': 0.4, 'maxiter': 1},
+              v0=np.array([1., 1., 0.]), logfile=None)
+    with pytest.raises(RuntimeError, match="negative"):
+        irc.run(steps=1)
+    assert irc.pes.neval == 2  # Reference plus one probe.
+
+
 def test_irc_takes_first_step_from_converged_ts():
     """IRC must apply the initial displacement even when the input TS already
     has |F| < fmax.
@@ -216,3 +288,55 @@ def test_irc_initial_sign_unchanged_without_constraints():
     first_nonzero = np.nonzero(v0ts)[0][0]
     assert abs(v0ts[first_nonzero]) > 1e-3 * np.abs(v0ts).max()
     assert v0ts[first_nonzero] > 0
+
+
+@pytest.mark.parametrize("free_curvature", [1., -1.])
+def test_initial_direction_ignores_frozen_instability(free_curvature):
+    atoms = Atoms("H2", positions=[[0., 0., 0.], [1., 0., 0.]],
+                  constraint=FixAtoms([0]))
+    atoms.calc = SinglePointCalculator(atoms, energy=0., forces=np.zeros((2, 3)))
+    H = np.diag([-10., 1., 1., free_curvature, 1., 1.])
+    irc = IRC(atoms, hessian_function=lambda _: H, logfile=None)
+    if free_curvature > 0:
+        with pytest.raises(RuntimeError, match="negative"):
+            irc.irun(steps=1)
+    else:
+        irc.irun(steps=1)
+        np.testing.assert_allclose(irc.v0ts[:3], 0., atol=1e-12)
+        assert irc.v0ts[3] > 0.
+
+
+@pytest.mark.parametrize("supplied", [False, True])
+def test_initial_mode_excludes_rigid_motion_at_lj_minimum(supplied):
+    d = 2**(1 / 6)
+    atoms = Atoms("Ar2", positions=[[0., 0., 0.], [d, 0., 0.]],
+                  calculator=LennardJones())
+    stretch = np.array([-1., 0., 0., 1., 0., 0.])
+    H = 72 / d**2 * np.outer(stretch, stretch) - 1e-10 * np.eye(6)
+    irc = IRC(atoms, gamma=0., logfile=None,
+              hessian_function=(lambda _: H) if supplied else None)
+    with pytest.raises(RuntimeError, match="negative"):
+        irc.irun(steps=1)
+
+
+def test_unequal_masses_preserve_center_of_mass():
+    atoms = Atoms("HF", positions=[[0., 0., 0.], [1., 0., 0.]])
+    atoms.calc = SinglePointCalculator(atoms, energy=0., forces=np.zeros((2, 3)))
+    stretch = np.array([-1., 0., 0., 1., 0., 0.])
+    H = -np.outer(stretch, stretch)
+    irc = IRC(atoms, hessian_function=lambda _: H, logfile=None)
+    irc.irun(steps=1)
+    v = irc.v0ts.reshape(-1, 3)
+    np.testing.assert_allclose(atoms.get_masses() @ v, 0., atol=1e-12)
+    assert np.linalg.norm(irc.sqrtm * irc.v0ts) == pytest.approx(irc.dx)
+
+
+def test_initial_guess_projected_from_free_coordinates():
+    atoms = Atoms("Ar2", positions=[[0., 0., 0.], [1.5, 0., 0.]],
+                  constraint=FixAtoms([0]), calculator=LennardJones())
+    # A purely transverse guess is an allowed rotation around the fixed
+    # atom. The eigensolver must still find the unstable stretch.
+    irc = IRC(atoms, v0=np.array([0., 1., 0.]), logfile=None)
+    irc.irun(steps=1)
+    np.testing.assert_allclose(irc.v0ts[:3], 0., atol=1e-12)
+    assert irc.v0ts[3] > 0.
