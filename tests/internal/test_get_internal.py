@@ -541,6 +541,105 @@ class TestTRICs:
 
         assert np.isfinite(ints.jacobian()).all()
 
+    def test_weld_augmentation_respects_covalent_gate(self):
+        """Contacts beyond the covalent gate get only minimal MST welds.
+
+        Every contact in an Ar13 icosahedron is far outside the gate but
+        within the MST connection scale; admitting those welded 42 pairs
+        (the centre atom to all 12 shell atoms), and in condensed molecular
+        clusters the angle/dihedral count grew combinatorially.
+        """
+        from ase.cluster import Icosahedron
+
+        atoms = Icosahedron('Ar', 2)
+        ints = Internals(atoms, allow_fragments=False)
+        ints.find_all_bonds()
+
+        assert len(ints.internals['bonds']) == len(atoms) - 1
+
+        ints.find_all_angles()
+        ints.find_all_dihedrals()
+        # The 12 shell atoms share the center. Their 66 pair distances
+        # must not generate another layer of bends and torsions.
+        assert ints.nbonds == 12 + 66
+        assert ints.nangles == 60  # six opposite pairs are linear
+        assert np.linalg.matrix_rank(ints.jacobian(), tol=1e-8) == 33
+
+    def test_welded_cluster_distances_stay_out_of_connectivity(self):
+        atoms = Atoms("Xe4", positions=[
+            [0., 0., 0.], [5., 0., 0.], [5., 5., 0.], [5., 5., 5.],
+        ])
+        ints = Internals(atoms)
+        ints.find_all_bonds()
+        ints.find_all_angles()
+        ints.find_all_dihedrals()
+        # A second pass on a copy must not turn distances into welds.
+        copy = ints.copy()
+        copy.find_all_bonds()
+        copy.find_all_angles()
+        copy.find_all_dihedrals()
+        for ic in (ints, copy):
+            pairs = {tuple(sorted(b.indices)) for b in ic.internals['bonds']}
+            assert pairs == {(0, 1), (1, 2), (2, 3), (0, 2), (1, 3)}
+            assert (ic.nbonds, ic.nangles, ic.ndihedrals) == (5, 2, 1)
+            torsion, = ic.internals['dihedrals']
+            assert ic.guess_hessian()[-1, -1] == pytest.approx(
+                ic._h0_dihedral(torsion, np.array([1, 2, 2, 1])))
+
+    def test_periodic_welds_do_not_add_cluster_distances(self):
+        atoms = Atoms("Xe3", positions=[
+            [0., 0., 0.], [15., 0., 0.], [0., 5., 0.],
+        ], cell=[20., 20., 20.], pbc=True)
+        ints = Internals(atoms)
+        ints.find_all_bonds()
+        ints.find_all_angles()
+        assert (ints.nbonds, ints.nangles) == (2, 1)
+
+    def test_welding_keeps_symmetric_fragment_ring(self):
+        # Three parallel Cl2 molecules. The six 2.70 A contacts are
+        # outside the initial bond cutoff but inside the weld gate.
+        atoms = Atoms("Cl6", positions=[
+            [0., 0., 1.], [0., 0., -1.],
+            [2.7, 0., 1.], [2.7, 0., -1.],
+            [1.35, 1.35 * np.sqrt(3), 1.], [1.35, 1.35 * np.sqrt(3), -1.],
+        ])
+        for order in (np.arange(6), np.array([3, 0, 5, 2, 1, 4])):
+            ints = Internals(atoms[order])
+            ints.find_all_bonds()
+            pairs = {tuple(sorted(order[b.indices]))
+                     for b in ints.internals['bonds']}
+            assert pairs == {
+                (0, 1), (2, 3), (4, 5),
+                (0, 2), (2, 4), (0, 4),
+                (1, 3), (3, 5), (1, 5),
+            }
+
+    def test_sn2_welding_does_not_add_chloride_hydrogen_contacts(self):
+        # In the SN2 saddle from #92 both stretched C-Cl bonds need
+        # welding. The nearby Cl...H contacts must not become extra
+        # bonds just because the counterion is far away.
+        atoms = Atoms("CCl2H3Na", positions=[
+            [0., 0., 0.], [0., 0., 2.32], [0., 0., -2.32],
+            [1.07, 0., 0.], [-0.535, 0.927, 0.], [-0.535, -0.927, 0.],
+            [3.6, 0., 4.67],
+        ])
+        ints = Internals(atoms)
+        ints.find_all_bonds()
+        ints.find_all_angles()
+        pairs = {tuple(sorted(b.indices)) for b in ints.internals["bonds"]}
+        assert pairs == {(0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (1, 6)}
+
+    def test_weld_preserves_near_contacts_and_connects_distant_atom(self):
+        # All three triangle edges lie between the initial bonding cutoff
+        # and the weld cutoff. Only one link to the fourth atom is needed.
+        atoms = Atoms("H4", positions=[
+            [0., 0., 0.], [0.82, 0., 0.], [0.41, 0.71, 0.], [0., 0., 5.],
+        ])
+        ints = Internals(atoms)
+        ints.find_all_bonds()
+        pairs = {tuple(sorted(b.indices)) for b in ints.internals["bonds"]}
+        assert pairs == {(0, 1), (0, 2), (1, 2), (0, 3)}
+
     def test_validate_basis_with_trics(self):
         """Test that validate_basis correctly calculates DOF with TRICs."""
         # Two water molecules far apart - use explicit element list for clarity
@@ -774,6 +873,36 @@ class TestInternalEquality:
         cons.fix_bond((0, 1), target=1.0)
         cons.fix_bond((1, 0), target=2.0)
         assert len(cons.internals['bonds']) == 1
+
+
+@pytest.mark.parametrize("atol, allowed, rejected", [
+    (15., 167., 172.),
+    (3., 177.5, 179.),
+])
+def test_welded_cluster_angle_hysteresis(atol, allowed, rejected):
+    """Allow small threshold crossings only for fully welded clusters."""
+    def bend(degrees, length):
+        theta = np.radians(degrees)
+        return [[0, 0, 0], [length, 0, 0],
+                [length * np.cos(theta), length * np.sin(theta), 0]]
+
+    atoms = Atoms('Xe3', positions=bend(160., 5.))
+    ints = Internals(atoms, atol=atol)
+    ints.find_all_bonds()
+    ints.find_all_angles()
+    assert len(ints.internals['angles']) == 1
+
+    ints.atoms.positions[:] = bend(allowed, 5.)
+    assert ints.check_for_bad_internals() is None
+
+    ints.atoms.positions[:] = bend(rejected, 5.)
+    assert ints.check_for_bad_internals() is not None
+
+    water = Internals(Atoms('OH2', positions=bend(160., 0.96)), atol=atol)
+    water.find_all_bonds()
+    water.find_all_angles()
+    water.atoms.positions[:] = bend(allowed, 0.96)
+    assert water.check_for_bad_internals() is not None
 
 
 class TestForbid:

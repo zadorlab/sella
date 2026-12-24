@@ -1619,6 +1619,10 @@ class Bond(Internal):
         return atoms.positions[j] - atoms.positions[i] + tvecs[0]
 
 
+class _AuxiliaryDistance(Bond):
+    """A stretch coordinate that is not an edge of the bond graph."""
+
+
 def _angle(
     pos: jnp.ndarray,
     tvecs: jnp.ndarray
@@ -3746,16 +3750,12 @@ class Internals(BaseInternals):
     ) -> None:
         BaseInternals.__init__(self, atoms, dummies, dinds)
         self.atol = atol * np.pi / 180.
-        # Fragment-welding redundancy (see _mst_welding_bonds). Augmentation is
-        # ON by default: it closes fragment rings, symmetrizes extended contact
-        # interfaces, and makes welding permutation-invariant, at the cost of
-        # redundant internals (which Sella handles). It is provably inert on
-        # generic asymmetric systems -- the physical gate means only genuine
-        # near-degenerate contacts qualify -- so it only acts where the bare
-        # spanning tree would be biased.
+        # Keep comparable short contacts at fragment interfaces, even
+        # if they are redundant in a minimum spanning tree.
         self._weld_augment = True
         self._weld_tol = 0.15    # add contacts within 15% of an interface min
         self._weld_gate = 1.4    # ... and <= 1.4 x sum(covalent radii)
+        self._all_bonds_welded = False
         self.forbidden = {key: [] for key in self._names}
         if cons is None:
             cons = Constraints(self.atoms, self.dummies, self.dinds)
@@ -3822,6 +3822,8 @@ class Internals(BaseInternals):
             new.fragment_atom_groups = [
                 g.copy() for g in self.fragment_atom_groups
             ]
+        new._all_bonds_welded = self._all_bonds_welded
+        new._weld_augment = self._weld_augment
         new._invalidate_structure()
         return new
 
@@ -4158,20 +4160,11 @@ class Internals(BaseInternals):
         return results
 
     def _mst_welding_bonds(self, labels):
-        """Connect disconnected fragments with a minimum-spanning-tree of the
-        shortest inter-fragment atom contacts.
+        """Connect fragments using short contacts and a spanning tree.
 
-        Returns a list of ``(i, j, ts)`` links (``ts`` = integer cell
-        translation) that merge all fragments into one connected graph, adding
-        exactly ``n_components - 1`` bonds -- each the shortest contact joining
-        two still-separate components.
-
-        This replaces the old "inflate the covalent-radius multiplier until the
-        graph connects" welding, which grew the cutoff to ~2-3x and then added
-        *every* inter-fragment pair under it -- manufacturing grossly stretched
-        (4-6 A) and transannular bonds.  Shortest-first linking never prefers a
-        transannular contact over the genuine short link, and adds only the
-        minimal set needed for a complete internal-coordinate system.
+        Keep near-minimum contacts within the covalent cutoff, then add
+        the shortest remaining links needed to connect all components.
+        Each link is an (i, j, ts) tuple with integer cell translation ts.
 
         ``labels`` follows the ``find_all_bonds`` convention: ``>= 0`` is a
         fragment id and ``-1`` marks a lone (unbonded) atom, treated here as its
@@ -4216,25 +4209,9 @@ class Internals(BaseInternals):
         if self._weld_augment:
             tol = self._weld_tol
             gate = self._weld_gate
-            # Connection scale: the largest edge in a minimum spanning tree over
-            # the raw components -- the smallest possible "max contact distance"
-            # that connects everything, i.e. exactly where the old flooding
-            # welding stopped inflating its cutoff. Augmenting up to this scale
-            # (and never beyond) restores flooding's redundant-but-bounded
-            # contact set: it can never add a contact LONGER than the
-            # unavoidable minimal weld, yet it recovers the extra near-min
-            # contacts a bare tree drops. This is geometry-adaptive, so it
-            # handles weakly-bonded / large-vdW fragments (e.g. noble-gas
-            # clusters) whose real contacts sit far outside a covalent-radius
-            # gate, without loosening that gate for tightly-bonded organics.
-            raw_set = _DisjointSet(next_label, n_components)
-            dmst_max = 0.0
-            for k in order:
-                if raw_set.n_active == 1:
-                    break
-                if raw_set.union(int(comp[ii[k]]), int(comp[jj[k]])):
-                    if best_dist[k] > dmst_max:
-                        dmst_max = best_dist[k]
+            # A distant fragment can require a long tree edge. Using its
+            # length to admit extra contacts everywhere else can create
+            # tens of thousands of redundant dihedrals in dense clusters.
 
             # Shortest contact per component-pair (order is sorted, so the first
             # time a pair is seen is its minimum).
@@ -4250,12 +4227,10 @@ class Internals(BaseInternals):
                 rcov_sum = (covalent_radii[self.atoms.numbers[a]]
                             + covalent_radii[self.atoms.numbers[b]])
                 # Near this interface's own minimum (never a transannular
-                # contact within a tight interface) AND within either the
-                # covalent gate or the geometry-adaptive connection scale.
-                if best_dist[k] <= dmin * (1. + tol) and (
-                    best_dist[k] <= gate * rcov_sum
-                    or best_dist[k] <= dmst_max * (1. + tol)
-                ):
+                # contact within a tight interface) AND within the covalent
+                # gate.
+                if (best_dist[k] <= dmin * (1. + tol)
+                        and best_dist[k] <= gate * rcov_sum):
                     self._record_link(links, have, a, b, best_ts[k])
                     weld_set.union(int(comp[a]), int(comp[b]))
 
@@ -4343,10 +4318,31 @@ class Internals(BaseInternals):
             self._invalidate_structure()
             self.cons._invalidate_structure()
 
+    def _connectivity_bonds(self):
+        """Exclude auxiliary distances from topology and coordination counts."""
+        return (b for b in self.internals['bonds']
+                if not isinstance(b, _AuxiliaryDistance))
+
+    def _use_cluster_distances(self):
+        return (self._all_bonds_welded and self._weld_augment
+                and not self.atoms.pbc.any())
+
+    def _add_cluster_distances(self, bonds):
+        """Supplement a welded atomic cluster with local 1-3 distances.
+
+        For each pair of welds i-j and j-k, the i-k distance describes
+        the same triangle as the two stretches and the bend. Treat it as
+        a redundant coordinate without creating more angles or torsions.
+        """
+        pairs = {tuple(sorted((b1.indices[1], b2.indices[1])))
+                 for group in bonds for b1, b2 in combinations(group, 2)}
+        for pair in sorted(pairs):
+            self._ignore_duplicate(self.add_bond, _AuxiliaryDistance(pair))
+
     def _initial_bond_adjacency(self, max_bonds):
         nbonds = np.zeros(self.natoms, dtype=np.int32)
         c10y = -np.ones((self.natoms, max_bonds), dtype=np.int32)
-        for bond in self.internals['bonds']:
+        for bond in self._connectivity_bonds():
             i, j = bond.indices
             if i >= self.natoms or j >= self.natoms:
                 continue
@@ -4484,6 +4480,7 @@ class Internals(BaseInternals):
                 # (which manufactures stretched/transannular bonds). This single
                 # pass connects every component.
                 candidates = self._mst_welding_bonds(labels)
+                self._all_bonds_welded = not self.internals['bonds']
                 weld_pass = True
 
             self._add_bond_candidates(candidates, nbonds, c10y, max_bonds)
@@ -4508,12 +4505,15 @@ class Internals(BaseInternals):
         self,
     ) -> None:
         bonds = [[] for _ in range(self.natoms)]
-        for bond in self.internals['bonds']:
+        for bond in self._connectivity_bonds():
             i, j = bond.indices
             if i >= self.natoms or j >= self.natoms:
                 continue
             bonds[i].append(bond)
             bonds[j].append(bond.reverse())
+
+        if self._use_cluster_distances():
+            self._add_cluster_distances(bonds)
 
         for j, jbonds in enumerate(bonds):
             linear = []
@@ -4646,7 +4646,7 @@ class Internals(BaseInternals):
     def _bond_neighbor_list(self):
         """Build per-atom bond neighbors with ncvecs pointing away from center."""
         neighbors = [[] for _ in range(self.natoms)]
-        for bond in self.internals['bonds']:
+        for bond in self._connectivity_bonds():
             i, j = bond.indices
             if i < self.natoms:
                 neighbors[i].append((int(j), bond.kwargs['ncvecs'][0]))
@@ -4902,8 +4902,13 @@ class Internals(BaseInternals):
             _angle_value_batched(angle_pos, tvecs['angles_padded'])
         )
         angle_vals = angle_vals_padded[:angles.n_actual]
-        bad_mask = ~((self.atol < angle_vals)
-                     & (angle_vals < np.pi - self.atol))
+        bad_atol = self.atol
+        if self._use_cluster_distances():
+            # A small motion can change the entire weld tree on rebuild.
+            # Give these bends some hysteresis, retaining a nonzero guard.
+            bad_atol -= min(np.deg2rad(5.), self.atol / 3.)
+        bad_mask = ~((bad_atol < angle_vals)
+                     & (angle_vals < np.pi - bad_atol))
         return [self.internals['angles'][idx] for idx in np.where(bad_mask)[0]]
 
     def _bad_rotation_from_cached_eigh(self, rotations, cached_eigh):
@@ -5035,11 +5040,10 @@ class Internals(BaseInternals):
         return h0 * units.Hartree
 
     def guess_hessian(self, h0cart=70.) -> np.ndarray:
-        # Bond count per atom (molecular topology) feeds the dihedral
-        # curvature heuristic; count over all bonds, independent of which
-        # coordinates are currently active.
+        # The dihedral curvature heuristic uses the coordination number
+        # independently of which coordinates are currently active.
         nbonds = np.zeros(len(self.all_atoms), dtype=np.int32)
-        for bond in self.internals['bonds']:
+        for bond in self._connectivity_bonds():
             i, j = bond.indices
             nbonds[i] += 1
             nbonds[j] += 1

@@ -44,6 +44,13 @@ If you are using Sella or you wish to use Sella, let me know!
 
 For more information on how to use Sella, please check the [wiki](https://github.com/zadorlab/sella/wiki).
 
+For saddle searches on weakly bound atomic clusters, such as noble-gas
+clusters, Cartesian coordinates (`internal=False`) can be more reliable.
+When all bonds in a nonperiodic cluster come from fragment welding,
+Sella supplements the internal coordinates with distances between atoms
+that share a welded neighbor. These distances describe the local geometry
+without generating additional angles or dihedrals.
+
 ## How to cite
 
 If you use our code in publications, please cite the revelant work(s). (1) is recommended when Sella is used for solids or in heterogeneous catalysis, (3) is recommended for molecular systems.
